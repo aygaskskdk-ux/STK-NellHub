@@ -1,0 +1,666 @@
+--[[
+    NELL HUB — Survive The Killer
+    Executor: Delta (Mobile / PC)
+    Paste → Execute. Intro animasi muncul, menu bisa di-drag.
+    Fitur: Double Jump, Speed, JumpPower, Inf Stamina, Auto Pickup,
+           ESP Killer, ESP Survivor, Fullbright, No Clip, Fly
+--]]
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local TweenService      = game:GetService("TweenService")
+local Workspace         = game:GetService("Workspace")
+local Lighting          = game:GetService("Lighting")
+local LocalPlayer       = Players.LocalPlayer
+
+-- ============================================================
+-- CONFIG
+-- ============================================================
+local CONFIG = {
+    DoubleJumpEnabled = true,
+    DoubleJumpPower   = 85,
+    SpeedEnabled      = true,
+    WalkSpeed         = 32,
+    JumpPowerEnabled  = true,
+    JumpPower         = 90,
+    InfStamina        = true,
+    AutoPickup        = true,
+    ESPKiller         = true,
+    ESPSurvivor       = false,
+    Fullbright        = true,
+    NoClip            = false,
+    Fly               = false,
+    FlySpeed          = 50,
+    RefreshRate       = 0.25,
+}
+
+-- ============================================================
+-- UTIL
+-- ============================================================
+local function getChar()
+    return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+end
+
+local function getHum(root)
+    local char = (root and root.Parent) or getChar()
+    return char:FindFirstChildOfClass("Humanoid")
+end
+
+local function safeSet(inst, prop, val)
+    pcall(function() inst[prop] = val end)
+end
+
+local function rgb(r, g, b)
+    return Color3.fromRGB(r, g, b)
+end
+
+-- ============================================================
+-- ESP
+-- ============================================================
+local ESPStore = {}
+
+local function createESP(plr, color, label)
+    if not plr or plr == LocalPlayer then return end
+    local function attach(char)
+        local hrp = char:WaitForChild("HumanoidRootPart", 5)
+        if not hrp then return end
+        if ESPStore[plr] then
+            pcall(function()
+                ESPStore[plr].Billboard:Destroy()
+                ESPStore[plr].Highlight:Destroy()
+            end)
+        end
+
+        local hl = Instance.new("Highlight")
+        hl.FillColor = color
+        hl.OutlineColor = color
+        hl.FillTransparency = 0.6
+        hl.Adornee = char
+        hl.Parent = char
+
+        local bb = Instance.new("BillboardGui")
+        bb.Size = UDim2.new(0, 120, 0, 30)
+        bb.StudsOffset = Vector3.new(0, 3.5, 0)
+        bb.AlwaysOnTop = true
+        bb.Parent = hrp
+
+        local txt = Instance.new("TextLabel")
+        txt.Size = UDim2.new(1, 0, 1, 0)
+        txt.BackgroundTransparency = 1
+        txt.Text = label .. " | " .. plr.Name
+        txt.TextColor3 = color
+        txt.TextStrokeTransparency = 0
+        txt.TextScaled = true
+        txt.Font = Enum.Font.GothamBold
+        txt.Parent = bb
+
+        ESPStore[plr] = { Highlight = hl, Billboard = bb, Char = char }
+    end
+
+    if plr.Character then task.spawn(attach, plr.Character) end
+    plr.CharacterAdded:Connect(attach)
+end
+
+local function removeESP(plr)
+    local d = ESPStore[plr]
+    if d then
+        pcall(function()
+            d.Billboard:Destroy()
+            d.Highlight:Destroy()
+        end)
+        ESPStore[plr] = nil
+    end
+end
+
+local function scanESP()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            local isKiller = false
+            if char then
+                local team = plr.Team and plr.Team.Name or ""
+                if string.find(string.lower(team), "kill") then isKiller = true end
+                for _, t in ipairs(char:GetChildren()) do
+                    if t:IsA("Tool") and string.find(string.lower(t.Name), "knife") then
+                        isKiller = true
+                    end
+                end
+            end
+
+            if isKiller and CONFIG.ESPKiller then
+                createESP(plr, rgb(255, 40, 40), "KILLER")
+            elseif CONFIG.ESPSurvivor then
+                createESP(plr, rgb(60, 180, 255), "SURVIVOR")
+            else
+                removeESP(plr)
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- DOUBLE JUMP
+-- ============================================================
+local jumpsUsed, lastJumpTime = 0, 0
+
+local function onJumpRequest()
+    if not CONFIG.DoubleJumpEnabled then return end
+    local char = getChar()
+    local hum = getHum(char)
+    if not hum then return end
+    if hum:GetState() ~= Enum.HumanoidStateType.Freefall then
+        jumpsUsed = 0
+        return
+    end
+    local now = tick()
+    if now - lastJumpTime < 0.15 then return end
+    if jumpsUsed >= 1 then return end
+
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    local v = root.AssemblyLinearVelocity
+    root.AssemblyLinearVelocity = Vector3.new(v.X, CONFIG.DoubleJumpPower, v.Z)
+    jumpsUsed = jumpsUsed + 1
+    lastJumpTime = now
+end
+
+-- ============================================================
+-- TICK FUNCS
+-- ============================================================
+local function tickMovement()
+    local char = getChar()
+    local hum = getHum(char)
+    if not hum then return end
+    safeSet(hum, "WalkSpeed", CONFIG.SpeedEnabled and CONFIG.WalkSpeed or 16)
+    safeSet(hum, "JumpPower", CONFIG.JumpPowerEnabled and CONFIG.JumpPower or 50)
+end
+
+local function tickStamina()
+    if not CONFIG.InfStamina then return end
+    local char = getChar()
+    for _, t in ipairs(LocalPlayer.Backpack:GetChildren()) do
+        if t:IsA("Tool") and string.find(string.lower(t.Name), "stam") then
+            t.Parent = char
+        end
+    end
+    for _, a in ipairs({"Stamina", "Energy", "Fuel"}) do
+        pcall(function() char:SetAttribute(a, 1000) end)
+    end
+end
+
+local function tickPickup()
+    if not CONFIG.AutoPickup then return end
+    local char = getChar()
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("Tool") and obj:FindFirstChild("Handle") then
+            if (obj.Handle.Position - hrp.Position).Magnitude < 20 then
+                pcall(function()
+                    if obj.Parent ~= char then obj.Parent = char end
+                end)
+            end
+        end
+    end
+end
+
+local function tickNoClip()
+    if not CONFIG.NoClip then return end
+    local char = getChar()
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then safeSet(p, "CanCollide", false) end
+    end
+end
+
+local flyBV = nil
+local function tickFly()
+    local char = getChar()
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    if CONFIG.Fly then
+        if not flyBV or flyBV.Parent ~= hrp then
+            if flyBV then flyBV:Destroy() end
+            flyBV = Instance.new("BodyVelocity")
+            flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+            flyBV.Velocity = Vector3.zero
+            flyBV.Parent = hrp
+        end
+        local cam = Workspace.CurrentCamera
+        local dir = Vector3.zero
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += cam.CFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= cam.CFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= cam.CFrame.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += cam.CFrame.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0, 1, 0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.new(0, 1, 0) end
+        flyBV.Velocity = dir.Magnitude > 0 and dir.Unit * CONFIG.FlySpeed or Vector3.zero
+    else
+        if flyBV then flyBV:Destroy() flyBV = nil end
+    end
+end
+
+local function applyFullbright()
+    if not CONFIG.Fullbright then return end
+    Lighting.Brightness = 2
+    Lighting.ClockTime = 12
+    Lighting.FogEnd = 1e6
+    Lighting.GlobalShadows = false
+    Lighting.Ambient = rgb(178, 178, 178)
+end
+
+-- ============================================================
+-- INTRO ANIMATION — "NELL HUB"
+-- ============================================================
+local function playIntro()
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+    local old = playerGui:FindFirstChild("NellHub_Intro")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "NellHub_Intro"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 999
+    gui.Parent = playerGui
+
+    local bg = Instance.new("Frame")
+    bg.Size = UDim2.fromScale(1, 1)
+    bg.BackgroundColor3 = rgb(0, 0, 0)
+    bg.BackgroundTransparency = 1
+    bg.BorderSizePixel = 0
+    bg.Parent = gui
+
+    local glow = Instance.new("ImageLabel")
+    glow.Size = UDim2.new(0, 0, 0, 0)
+    glow.Position = UDim2.fromScale(0.5, 0.5)
+    glow.AnchorPoint = Vector2.new(0.5, 0.5)
+    glow.BackgroundTransparency = 1
+    glow.Image = "rbxassetid://5028857084" -- radial glow
+    glow.ImageColor3 = rgb(180, 30, 255)
+    glow.ImageTransparency = 1
+    glow.Parent = bg
+
+    local main = Instance.new("TextLabel")
+    main.Size = UDim2.new(0, 0, 0, 120)
+    main.Position = UDim2.fromScale(0.5, 0.5)
+    main.AnchorPoint = Vector2.new(0.5, 0.5)
+    main.BackgroundTransparency = 1
+    main.Text = "NELL HUB"
+    main.TextColor3 = rgb(255, 255, 255)
+    main.TextStrokeColor3 = rgb(180, 30, 255)
+    main.TextStrokeTransparency = 0
+    main.Font = Enum.Font.GothamBlack
+    main.TextScaled = true
+    main.TextTransparency = 1
+    main.TextStrokeTransparency = 1
+    main.Parent = bg
+
+    local sub = Instance.new("TextLabel")
+    sub.Size = UDim2.new(0, 0, 0, 40)
+    sub.Position = UDim2.new(0.5, 0, 0.5, 90)
+    sub.AnchorPoint = Vector2.new(0.5, 0.5)
+    sub.BackgroundTransparency = 1
+    sub.Text = "★  SURVIVE THE KILLER  ★"
+    sub.TextColor3 = rgb(200, 200, 255)
+    sub.TextStrokeTransparency = 1
+    sub.Font = Enum.Font.GothamBold
+    sub.TextScaled = true
+    sub.TextTransparency = 1
+    sub.Parent = bg
+
+    local line = Instance.new("Frame")
+    line.Size = UDim2.new(0, 0, 0, 2)
+    line.Position = UDim2.new(0.5, 0, 0.5, 60)
+    line.AnchorPoint = Vector2.new(0.5, 0.5)
+    line.BackgroundColor3 = rgb(180, 30, 255)
+    line.BorderSizePixel = 0
+    line.Parent = bg
+
+    -- Phase 1: fade in bg
+    TweenService:Create(bg, TweenInfo.new(0.25, Enum.EasingStyle.Quad), {
+        BackgroundTransparency = 0
+    }):Play()
+
+    task.wait(0.2)
+
+    -- Phase 2: glow burst + text slam in
+    TweenService:Create(glow, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        Size = UDim2.new(0, 600, 0, 600),
+        ImageTransparency = 0.3,
+    }):Play()
+
+    main.Size = UDim2.new(0, 900, 0, 140)
+    TweenService:Create(main, TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        TextTransparency = 0,
+        TextStrokeTransparency = 0,
+    }):Play()
+    TweenService:Create(main, TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        Size = UDim2.new(0, 700, 0, 120),
+    }):Play()
+
+    -- Phase 3: underline expands
+    TweenService:Create(line, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Size = UDim2.new(0, 500, 0, 2),
+    }):Play()
+
+    task.wait(0.35)
+
+    -- Phase 4: subtitle fade in
+    sub.Size = UDim2.new(0, 500, 0, 40)
+    TweenService:Create(sub, TweenInfo.new(0.4, Enum.EasingStyle.Quad), {
+        TextTransparency = 0,
+    }):Play()
+
+    task.wait(1.1)
+
+    -- Phase 5: fade out everything
+    TweenService:Create(bg, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {
+        BackgroundTransparency = 1
+    }):Play()
+    TweenService:Create(main, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {
+        TextTransparency = 1, TextStrokeTransparency = 1
+    }):Play()
+    TweenService:Create(sub, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {
+        TextTransparency = 1
+    }):Play()
+    TweenService:Create(glow, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {
+        ImageTransparency = 1
+    }):Play()
+    TweenService:Create(line, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {
+        BackgroundTransparency = 1
+    }):Play()
+
+    task.wait(0.6)
+    gui:Destroy()
+end
+
+-- ============================================================
+-- MENU — NELL HUB
+-- ============================================================
+local function buildMenu()
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+    local old = playerGui:FindFirstChild("NellHub_Menu")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "NellHub_Menu"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 500
+    gui.Parent = playerGui
+
+    -- ===== FRAME =====
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 460, 0, 420)
+    frame.Position = UDim2.new(0, 30, 0, 30)
+    frame.BackgroundColor3 = rgb(15, 15, 22)
+    frame.BorderSizePixel = 0
+    frame.Visible = true
+    frame.Parent = gui
+
+    local uiCorner = Instance.new("UICorner")
+    uiCorner.CornerRadius = UDim.new(0, 10)
+    uiCorner.Parent = frame
+
+    local uiStroke = Instance.new("UIStroke")
+    uiStroke.Color = rgb(180, 30, 255)
+    uiStroke.Thickness = 2
+    uiStroke.Transparency = 0.2
+    uiStroke.Parent = frame
+
+    -- ===== HEADER =====
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 50)
+    header.BackgroundColor3 = rgb(30, 15, 45)
+    header.BorderSizePixel = 0
+    header.Parent = frame
+
+    local headerCorner = Instance.new("UICorner")
+    headerCorner.CornerRadius = UDim.new(0, 10)
+    headerCorner.Parent = header
+
+    local headerFix = Instance.new("Frame")
+    headerFix.Size = UDim2.new(1, 0, 0, 10)
+    headerFix.Position = UDim2.new(0, 0, 1, -10)
+    headerFix.BackgroundColor3 = rgb(30, 15, 45)
+    headerFix.BorderSizePixel = 0
+    headerFix.Parent = header
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -80, 1, 0)
+    title.Position = UDim2.new(0, 20, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "NELL HUB"
+    title.TextColor3 = rgb(255, 255, 255)
+    title.TextStrokeColor3 = rgb(180, 30, 255)
+    title.TextStrokeTransparency = 0.2
+    title.Font = Enum.Font.GothamBlack
+    title.TextSize = 22
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = header
+
+    local accent = Instance.new("Frame")
+    accent.Size = UDim2.new(0, 4, 1, -16)
+    accent.Position = UDim2.new(0, 10, 0, 8)
+    accent.BackgroundColor3 = rgb(180, 30, 255)
+    accent.BorderSizePixel = 0
+    accent.Parent = header
+
+    -- ===== CLOSE / MINIMIZE =====
+    local close = Instance.new("TextButton")
+    close.Size = UDim2.new(0, 30, 0, 30)
+    close.Position = UDim2.new(1, -40, 0.5, -15)
+    close.BackgroundColor3 = rgb(200, 40, 40)
+    close.Text = "✕"
+    close.TextColor3 = rgb(255, 255, 255)
+    close.Font = Enum.Font.GothamBold
+    close.TextSize = 16
+    close.AutoButtonColor = false
+    close.Parent = header
+    local closeCorner = Instance.new("UICorner")
+    closeCorner.CornerRadius = UDim.new(0, 6)
+    closeCorner.Parent = close
+    close.Activated:Connect(function()
+        frame.Visible = false
+    end)
+
+    -- ===== TOGGLE BUTTON (floating) =====
+    local toggle = Instance.new("TextButton")
+    toggle.Size = UDim2.new(0, 60, 0, 60)
+    toggle.Position = UDim2.new(0, 30, 0, 30)
+    toggle.BackgroundColor3 = rgb(30, 15, 45)
+    toggle.Text = "NH"
+    toggle.TextColor3 = rgb(255, 255, 255)
+    toggle.TextStrokeColor3 = rgb(180, 30, 255)
+    toggle.TextStrokeTransparency = 0
+    toggle.Font = Enum.Font.GothamBlack
+    toggle.TextSize = 20
+    toggle.AutoButtonColor = false
+    toggle.Parent = gui
+    local tCorner = Instance.new("UICorner")
+    tCorner.CornerRadius = UDim.new(1, 0)
+    tCorner.Parent = toggle
+    local tStroke = Instance.new("UIStroke")
+    tStroke.Color = rgb(180, 30, 255)
+    tStroke.Thickness = 2
+    tStroke.Parent = toggle
+
+    local openState = true
+    toggle.Activated:Connect(function()
+        openState = not openState
+        frame.Visible = openState
+    end)
+
+    -- ===== DRAG SUPPORT =====
+    local function makeDraggable(handle, target)
+        local dragging, dragInput, dragStart, startPos
+        handle.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragStart = input.Position
+                startPos = target.Position
+                input.Changed:Connect(function()
+                    if input.UserInputState == Enum.UserInputState.End then
+                        dragging = false
+                    end
+                end)
+            end
+        end)
+        handle.InputChanged:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch then
+                dragInput = input
+            end
+        end)
+        UserInputService.InputChanged:Connect(function(input)
+            if input == dragInput and dragging then
+                local delta = input.Position - dragStart
+                target.Position = UDim2.new(
+                    startPos.X.Scale, startPos.X.Offset + delta.X,
+                    startPos.Y.Scale, startPos.Y.Offset + delta.Y
+                )
+            end
+        end)
+    end
+    makeDraggable(header, frame)
+
+    -- ===== SCROLLER =====
+    local scroller = Instance.new("ScrollingFrame")
+    scroller.Size = UDim2.new(1, -20, 1, -70)
+    scroller.Position = UDim2.new(0, 10, 0, 60)
+    scroller.BackgroundTransparency = 1
+    scroller.BorderSizePixel = 0
+    scroller.ScrollBarThickness = 4
+    scroller.ScrollBarImageColor3 = rgb(180, 30, 255)
+    scroller.CanvasSize = UDim2.new(0, 0, 0, 0)
+    scroller.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroller.Parent = frame
+
+    local grid = Instance.new("UIGridLayout")
+    grid.CellPadding = UDim2.new(0, 8, 0, 8)
+    grid.CellSize = UDim2.new(0.5, -4, 0, 46)
+    grid.SortOrder = Enum.SortOrder.LayoutOrder
+    grid.Parent = scroller
+
+    -- ===== TOGGLE BUILDER =====
+    local function makeToggle(name, key, colorOn)
+        colorOn = colorOn or rgb(120, 30, 200)
+
+        local btn = Instance.new("TextButton")
+        btn.BackgroundColor3 = CONFIG[key] and colorOn or rgb(35, 35, 45)
+        btn.Text = ""
+        btn.AutoButtonColor = false
+        btn.BorderSizePixel = 0
+        btn.Parent = scroller
+
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 8)
+        c.Parent = btn
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = CONFIG[key] and rgb(200, 100, 255) or rgb(60, 60, 75)
+        stroke.Thickness = 1.5
+        stroke.Parent = btn
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -50, 1, 0)
+        label.Position = UDim2.new(0, 12, 0, 0)
+        label.BackgroundTransparency = 1
+        label.Text = name
+        label.TextColor3 = rgb(255, 255, 255)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 14
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = btn
+
+        local dot = Instance.new("Frame")
+        dot.Size = UDim2.new(0, 14, 0, 14)
+        dot.Position = UDim2.new(1, -26, 0.5, -7)
+        dot.BackgroundColor3 = CONFIG[key] and rgb(120, 255, 140) or rgb(90, 90, 100)
+        dot.BorderSizePixel = 0
+        dot.Parent = btn
+        local dCorner = Instance.new("UICorner")
+        dCorner.CornerRadius = UDim.new(1, 0)
+        dCorner.Parent = dot
+
+        btn.Activated:Connect(function()
+            CONFIG[key] = not CONFIG[key]
+            btn.BackgroundColor3 = CONFIG[key] and colorOn or rgb(35, 35, 45)
+            stroke.Color = CONFIG[key] and rgb(200, 100, 255) or rgb(60, 60, 75)
+            dot.BackgroundColor3 = CONFIG[key] and rgb(120, 255, 140) or rgb(90, 90, 100)
+            if key == "Fullbright" and CONFIG.Fullbright then
+                applyFullbright()
+            end
+        end)
+    end
+
+    -- ===== FILL MENU =====
+    makeToggle("Double Jump",   "DoubleJumpEnabled", rgb(120, 30, 200))
+    makeToggle("Speed",         "SpeedEnabled",      rgb(30, 140, 200))
+    makeToggle("Jump Power",    "JumpPowerEnabled",  rgb(30, 140, 200))
+    makeToggle("Inf Stamina",   "InfStamina",        rgb(30, 160, 100))
+    makeToggle("Auto Pickup",   "AutoPickup",        rgb(160, 130, 30))
+    makeToggle("ESP Killer",    "ESPKiller",         rgb(200, 40, 40))
+    makeToggle("ESP Survivor",  "ESPSurvivor",       rgb(30, 120, 200))
+    makeToggle("Fullbright",    "Fullbright",        rgb(200, 180, 60))
+    makeToggle("No Clip",       "NoClip",            rgb(180, 40, 180))
+    makeToggle("Fly",           "Fly",               rgb(140, 60, 220))
+
+    -- ===== FOOTER =====
+    local footer = Instance.new("TextLabel")
+    footer.Size = UDim2.new(1, -20, 0, 20)
+    footer.Position = UDim2.new(0, 10, 1, -24)
+    footer.BackgroundTransparency = 1
+    footer.Text = "Nell Hub  •  STK  •  v1"
+    footer.TextColor3 = rgb(140, 140, 160)
+    footer.Font = Enum.Font.Gotham
+    footer.TextSize = 11
+    footer.Parent = frame
+end
+
+-- ============================================================
+-- LOOP UTAMA
+-- ============================================================
+local lastRefresh = 0
+RunService.Heartbeat:Connect(function()
+    local now = tick()
+    tickMovement()
+    tickStamina()
+    tickNoClip()
+    tickFly()
+    if now - lastRefresh >= CONFIG.RefreshRate then
+        lastRefresh = now
+        scanESP()
+        tickPickup()
+    end
+end)
+
+applyFullbright()
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(1)
+    applyFullbright()
+end)
+
+UserInputService.JumpRequest:Connect(onJumpRequest)
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    local hum = char:WaitForChild("Humanoid", 5)
+    if not hum then return end
+    hum.StateChanged:Connect(function(_, new)
+        if new == Enum.HumanoidStateType.Landed or new == Enum.HumanoidStateType.Running then
+            jumpsUsed = 0
+        end
+    end)
+end)
+
+-- ============================================================
+-- BOOT: INTRO → MENU
+-- ============================================================
+task.spawn(function()
+    playIntro()
+    buildMenu()
+end)
