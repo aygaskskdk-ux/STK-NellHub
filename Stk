@@ -1,20 +1,20 @@
 --[[
 ================================================================================
-    STK_ChairWare_Ultimate.lua
-    Survive the Killer — ChairWare-style Hub (Mobile + PC)
+    Nell_Hub_STK.lua
+    Survive the Killer — Nell Hub (Mobile + PC)
     --------------------------------------------------------------------------
     Features:
       • ESP        : Killer / Survivor / Generators / Boxes / Names / Distance
-                     Tracers / Chams / MaxDist slider / color pick per role
+                     Tracers / Chams / MaxDist slider
       • Aimbot     : Hold-to-aim keybind, FOV, Smoothness, Target Part,
-                     Team Check, Prediction, Silent Aim toggle
+                     Team Check, Prediction
       • Movement   : Speed / Jump / Fly / Noclip / InfJump, all sliders
-      • Teleport   : Killer / Generator / Safe Zone / Box / Player picker
-      • Auto       : Auto Collect / Auto Escape / Anti Kill (TP away)
-      • Misc       : Fullbright / Anti-AFK / FPS Boost / Reset Character
-      • UI         : Floating toggle button (draggable, touch + mouse),
-                     Minimize / Restore, 5 tabs, absolute positioning,
-                     mobile-safe (no layout engine dependency)
+      • Teleport   : Killer / Generator / Safe Zone / Box / Reset
+      • Auto       : Auto Collect / Auto Escape / Anti Kill
+      • Misc       : Fullbright / Anti-AFK / FPS Boost / Destroy UI
+      • UI         : Floating globe-logo button (draggable, touch + mouse),
+                     Minimize / Restore, 5-tab grid (auto-fit width),
+                     absolute positioning, zero layout-engine dependency
     --------------------------------------------------------------------------
     Executor   : any Lua executor with CoreGui / gethui access
     Platform   : Android / iOS / Windows / macOS (touch & mouse)
@@ -22,7 +22,7 @@
 ]]
 
 -- ============================================================
--- SERVICES (semua di-guard)
+-- SERVICES (guarded)
 -- ============================================================
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
@@ -39,21 +39,21 @@ local Camera      = Workspace.CurrentCamera
 local Mouse       = LocalPlayer:GetMouse()
 
 -- ============================================================
--- CONFIG
+-- CONFIG (semua field terisi, nggak ada nil)
 -- ============================================================
 local Cfg = {
     ESP = {
-        Enabled     = false,
-        Killers     = true,
-        Survivors   = true,
-        Generators  = false,
-        Boxes       = false,
-        Names       = true,
-        Distance    = true,
-        Tracers     = true,
-        Chams       = false,
-        MaxDist     = 2000,
-        KillerColor = Color3.fromRGB(255, 60, 60),
+        Enabled       = false,
+        Killers       = true,
+        Survivors     = true,
+        Generators    = false,
+        Boxes         = false,
+        Names         = true,
+        Distance      = true,
+        Tracers       = true,
+        Chams         = false,
+        MaxDist       = 2000,
+        KillerColor   = Color3.fromRGB(255, 60, 60),
         SurvivorColor = Color3.fromRGB(80, 255, 120),
     },
     Aimbot = {
@@ -64,7 +64,6 @@ local Cfg = {
         Part        = "Head",
         TeamCheck   = false,
         Prediction  = 0.165,
-        Silent      = false,
     },
     Movement = {
         SpeedOn     = false,
@@ -75,9 +74,6 @@ local Cfg = {
         FlySpeed    = 80,
         Noclip      = false,
         InfJump     = false,
-    },
-    Teleport = {
-        AutoSafe    = false,
     },
     Auto = {
         AntiKill    = false,
@@ -103,17 +99,15 @@ local aiming       = false
 local lastJump     = 0
 local UI           = nil
 local mainFrame    = nil
-local toggleBtn    = nil
+local logoBtn      = nil
 local tabButtons   = {}
 local pages        = {}
-local sliderRefs   = {}
-local toggleRefs   = {}
-local labelRefs    = {}
 local uiVisible    = true
 local originalAmbient = Lighting.Ambient
 local originalOutdoor = Lighting.OutdoorAmbient
 local originalBright  = Lighting.Brightness
 local originalFogEnd  = Lighting.FogEnd
+local destroyed    = false
 
 -- ============================================================
 -- UTIL
@@ -124,10 +118,7 @@ end
 
 local function safeCall(fn, ...)
     local ok, err = pcall(fn, ...)
-    if not ok then
-        -- silent fail untuk executor yang beda API
-    end
-    return ok
+    return ok, err
 end
 
 local function getChar(plr)
@@ -162,13 +153,24 @@ local function worldToViewport(pos)
     return Vector2.new(0, 0), false, 0
 end
 
+local function roundStep(v, min, max, step, isFloat)
+    if v < min then v = min end
+    if v > max then v = max end
+    if isFloat then
+        return math.floor(v * 100 + 0.5) / 100
+    end
+    if step and step > 0 then
+        return math.floor(v / step + 0.5) * step
+    end
+    return math.floor(v + 0.5)
+end
+
 -- ============================================================
--- KILLER DETECTION (multi-heuristik)
+-- KILLER DETECTION
 -- ============================================================
 local function isKiller(plr)
     if not plr or plr == LocalPlayer then return false end
 
-    -- 1) Team name
     if plr.Team then
         local tn = plr.Team.Name:lower()
         if tn:find("killer") or tn:find("murder") or tn:find("slasher") then
@@ -176,13 +178,11 @@ local function isKiller(plr)
         end
     end
 
-    -- 2) Folder di Workspace
     for _, fname in ipairs({"Killers","Killer","KillerFolder","Murderers","RoleFolder"}) do
         local f = Workspace:FindFirstChild(fname)
         if f and f:FindFirstChild(plr.Name) then return true end
     end
 
-    -- 3) Attribute di character
     local ch = getChar(plr)
     if ch then
         local roleAttr = ch:GetAttribute("Role") or ch:GetAttribute("Team") or ch:GetAttribute("IsKiller")
@@ -191,7 +191,6 @@ local function isKiller(plr)
             if s:find("killer") or s == "true" then return true end
         end
 
-        -- 4) Descendant StringValue / BoolValue
         for _, d in ipairs(ch:GetDescendants()) do
             if d:IsA("StringValue") or d:IsA("BoolValue") then
                 local dn = d.Name:lower()
@@ -204,7 +203,6 @@ local function isKiller(plr)
             end
         end
 
-        -- 5) Tool nama senjata
         for _, d in ipairs(ch:GetChildren()) do
             if d:IsA("Tool") then
                 local n = d.Name:lower()
@@ -216,7 +214,6 @@ local function isKiller(plr)
             end
         end
 
-        -- 6) PlayerGui tag
         local pg = plr:FindFirstChild("PlayerGui")
         if pg then
             if pg:FindFirstChild("KillerGUI") or pg:FindFirstChild("KillerGui")
@@ -230,14 +227,13 @@ local function isKiller(plr)
 end
 
 -- ============================================================
--- ESP — BILLBOARD
+-- ESP — PLAYER BILLBOARD
 -- ============================================================
 local function destroyESP(plr)
     local obj = ESPStore[plr]
     if obj then
         safeCall(function() if obj.gui then obj.gui:Destroy() end end)
         safeCall(function() if obj.tracer then obj.tracer:Destroy() end end)
-        safeCall(function() if obj.box then obj.box:Destroy() end end)
     end
     ESPStore[plr] = nil
 end
@@ -249,7 +245,7 @@ local function ensureESP(plr, killer)
     local col = killer and Cfg.ESP.KillerColor or Cfg.ESP.SurvivorColor
 
     local gui = Instance.new("BillboardGui")
-    gui.Name = "STK_ESP"
+    gui.Name = "NellHub_ESP"
     gui.Size = UDim2.new(0, 220, 0, 54)
     gui.StudsOffset = Vector3.new(0, 3.2, 0)
     gui.AlwaysOnTop = true
@@ -277,7 +273,7 @@ local function ensureESP(plr, killer)
     distLabel.Parent = gui
 
     local tracer = Instance.new("LineHandleAdornment")
-    tracer.Name = "STK_Tracer"
+    tracer.Name = "NellHub_Tracer"
     tracer.Color3 = col
     tracer.Thickness = 2
     tracer.Length = 0
@@ -313,7 +309,7 @@ local function updateESP()
                 obj.gui.Enabled = dist <= Cfg.ESP.MaxDist
 
                 if Cfg.ESP.Tracers then
-                    local sp, onScreen = worldToViewport(hrp.Position)
+                    local _, onScreen = worldToViewport(hrp.Position)
                     if onScreen then
                         obj.tracer.Adornee = hrp
                         obj.tracer.Visible = true
@@ -332,7 +328,7 @@ local function updateESP()
 end
 
 -- ============================================================
--- ESP — GENERATORS & BOXES (scan workspace)
+-- OBJECT ESP (Generators / Boxes)
 -- ============================================================
 local function scanObjects(keywords, store)
     for _, d in ipairs(Workspace:GetDescendants()) do
@@ -342,7 +338,7 @@ local function scanObjects(keywords, store)
                 if n:find(kw) then
                     if not store[d] then
                         local gui = Instance.new("BillboardGui")
-                        gui.Name = "STK_OBJ_ESP"
+                        gui.Name = "NellHub_ObjESP"
                         gui.Size = UDim2.new(0, 120, 0, 30)
                         gui.StudsOffset = Vector3.new(0, 2, 0)
                         gui.AlwaysOnTop = true
@@ -373,10 +369,11 @@ end
 local function updateObjectESP(store, enabled)
     for part, gui in pairs(store) do
         if gui and gui.Parent then
-            gui.Enabled = enabled
             if enabled then
                 local dist = (Camera.CFrame.Position - part.Position).Magnitude
                 gui.Enabled = dist <= Cfg.ESP.MaxDist
+            else
+                gui.Enabled = false
             end
         else
             store[part] = nil
@@ -396,7 +393,7 @@ local function updateChams()
                 if Cfg.ESP.Chams and isKiller(plr) then
                     if not hl then
                         hl = Instance.new("Highlight")
-                        hl.Name = "STK_Chams"
+                        hl.Name = "NellHub_Chams"
                         hl.FillColor = Cfg.ESP.KillerColor
                         hl.OutlineColor = Color3.fromRGB(255, 200, 200)
                         hl.FillTransparency = 0.4
@@ -423,18 +420,21 @@ local function getTarget()
     local best, bestD = nil, Cfg.Aimbot.FOV
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and isAlive(plr) then
+            local skip = false
             if Cfg.Aimbot.TeamCheck and plr.Team == LocalPlayer.Team then
-                continue
+                skip = true
             end
-            local ch = getChar(plr)
-            local part = ch and ch:FindFirstChild(Cfg.Aimbot.Part)
-            if part then
-                local sp, on = worldToViewport(part.Position)
-                if on then
-                    local d = (mp - sp).Magnitude
-                    if d < bestD then
-                        bestD = d
-                        best = part
+            if not skip then
+                local ch = getChar(plr)
+                local part = ch and ch:FindFirstChild(Cfg.Aimbot.Part)
+                if part then
+                    local sp, on = worldToViewport(part.Position)
+                    if on then
+                        local d = (mp - sp).Magnitude
+                        if d < bestD then
+                            bestD = d
+                            best = part
+                        end
                     end
                 end
             end
@@ -521,7 +521,6 @@ local function miscStep()
                     if khrp then
                         local d = (hrp.Position - khrp.Position).Magnitude
                         if d < 15 then
-                            -- TP menjauh cepat
                             local dir = (hrp.Position - khrp.Position)
                             if dir.Magnitude > 0 then
                                 hrp.CFrame = hrp.CFrame + dir.Unit * 30
@@ -574,46 +573,126 @@ local function findPartByKw(kws)
 end
 
 -- ============================================================
+-- LOGO BUTTON (globe icon digambar pakai Frame)
+-- ============================================================
+local function buildGlobeLogo(parent)
+    local btn = Instance.new("TextButton")
+    btn.Name = "NellHub_LogoBtn"
+    btn.Size = UDim2.new(0, 56, 0, 56)
+    btn.Position = UDim2.new(0, 16, 0, 100)
+    btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    btn.BackgroundTransparency = 0
+    btn.BorderSizePixel = 0
+    btn.Text = ""
+    btn.AutoButtonColor = false
+    btn.Active = true
+    btn.Parent = parent
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 28)
+
+    local stroke = Instance.new("UIStroke", btn)
+    stroke.Color = Color3.fromRGB(40, 40, 50)
+    stroke.Thickness = 2
+
+    -- Lingkaran biru (lautan)
+    local ocean = Instance.new("Frame")
+    ocean.Size = UDim2.new(0, 44, 0, 44)
+    ocean.Position = UDim2.new(0.5, -22, 0.5, -22)
+    ocean.BackgroundColor3 = Color3.fromRGB(74, 144, 226)
+    ocean.BorderSizePixel = 0
+    ocean.Parent = btn
+    Instance.new("UICorner", ocean).CornerRadius = UDim.new(1, 0)
+
+    -- Benua kuning (blok kiri atas)
+    local land1 = Instance.new("Frame")
+    land1.Size = UDim2.new(0, 16, 0, 12)
+    land1.Position = UDim2.new(0, 10, 0, 10)
+    land1.BackgroundColor3 = Color3.fromRGB(250, 220, 110)
+    land1.BorderSizePixel = 0
+    land1.Rotation = -15
+    land1.Parent = ocean
+    Instance.new("UICorner", land1).CornerRadius = UDim.new(0, 4)
+
+    -- Benua kuning (blok kiri bawah)
+    local land2 = Instance.new("Frame")
+    land2.Size = UDim2.new(0, 14, 0, 10)
+    land2.Position = UDim2.new(0, 8, 0, 26)
+    land2.BackgroundColor3 = Color3.fromRGB(250, 220, 110)
+    land2.BorderSizePixel = 0
+    land2.Rotation = 20
+    land2.Parent = ocean
+    Instance.new("UICorner", land2).CornerRadius = UDim.new(0, 3)
+
+    -- Benua kuning (blok kanan)
+    local land3 = Instance.new("Frame")
+    land3.Size = UDim2.new(0, 8, 0, 18)
+    land3.Position = UDim2.new(0, 30, 0, 12)
+    land3.BackgroundColor3 = Color3.fromRGB(250, 220, 110)
+    land3.BorderSizePixel = 0
+    land3.Rotation = -8
+    land3.Parent = ocean
+    Instance.new("UICorner", land3).CornerRadius = UDim.new(0, 3)
+
+    -- Kilau oranye kanan (matahari senja)
+    local sunset = Instance.new("Frame")
+    sunset.Size = UDim2.new(0, 4, 0, 20)
+    sunset.Position = UDim2.new(0, 36, 0, 10)
+    sunset.BackgroundColor3 = Color3.fromRGB(255, 180, 120)
+    sunset.BorderSizePixel = 0
+    sunset.Rotation = -8
+    sunset.Parent = ocean
+    Instance.new("UICorner", sunset).CornerRadius = UDim.new(0, 2)
+
+    -- Pendaran cahaya (glow)
+    local glow = Instance.new("Frame")
+    glow.Size = UDim2.new(0, 46, 0, 46)
+    glow.Position = UDim2.new(0.5, -23, 0.5, -23)
+    glow.BackgroundTransparency = 1
+    glow.Parent = btn
+    local gcorner = Instance.new("UICorner", glow)
+    gcorner.CornerRadius = UDim.new(1, 0)
+    local gstroke = Instance.new("UIStroke", glow)
+    gstroke.Color = Color3.fromRGB(90, 160, 240)
+    gstroke.Thickness = 1.5
+    gstroke.Transparency = 0.5
+
+    -- Label kecil "NELL"
+    local tag = Instance.new("TextLabel")
+    tag.Size = UDim2.new(0, 40, 0, 12)
+    tag.Position = UDim2.new(0.5, -20, 0, 44)
+    tag.BackgroundTransparency = 1
+    tag.Text = "NELL"
+    tag.TextColor3 = Color3.fromRGB(60, 60, 80)
+    tag.Font = Enum.Font.GothamBold
+    tag.TextSize = 10
+    tag.Parent = btn
+
+    return btn
+end
+
+-- ============================================================
 -- UI — ABSOLUTE POSITION (mobile-safe)
 -- ============================================================
 local function buildUI()
     local gui = Instance.new("ScreenGui")
-    gui.Name = "STK_ChairWare_Ultimate"
+    gui.Name = "NellHub_UI"
     gui.ResetOnSpawn = false
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.IgnoreGuiInset = true
 
-    local parent = (gethui and gethui()) or (syn and syn.protect_gui and (function()
-        local ok = pcall(syn.protect_gui, gui)
-        return ok and game:GetService("CoreGui")
-    end)()) or game:GetService("CoreGui")
+    local parent = (gethui and gethui()) or game:GetService("CoreGui")
     gui.Parent = parent or game:GetService("CoreGui")
 
     -- ========================================================
-    -- FLOATING TOGGLE BUTTON (draggable, touch + mouse)
+    -- FLOATING LOGO BUTTON (draggable, touch + mouse)
     -- ========================================================
-    local toggle = Instance.new("TextButton")
-    toggle.Name = "STK_ToggleBtn"
-    toggle.Size = UDim2.new(0, 52, 0, 52)
-    toggle.Position = UDim2.new(0, 16, 0, 100)
-    toggle.BackgroundColor3 = Color3.fromRGB(90, 60, 180)
-    toggle.BorderSizePixel = 0
-    toggle.Text = "STK"
-    toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
-    toggle.Font = Enum.Font.GothamBold
-    toggle.TextSize = 14
-    toggle.Active = true
-    toggle.Parent = gui
-    Instance.new("UICorner", toggle).CornerRadius = UDim.new(0, 26)
-    local tstroke = Instance.new("UIStroke", toggle)
-    tstroke.Color = Color3.fromRGB(140, 100, 240)
-    tstroke.Thickness = 2
+    local logo = buildGlobeLogo(gui)
+    logoBtn = logo
 
     -- ========================================================
     -- MAIN FRAME
     -- ========================================================
     local main = Instance.new("Frame")
-    main.Name = "MainFrame"
+    main.Name = "NellHub_Main"
     main.Size = UDim2.new(0, 520, 0, 580)
     main.Position = UDim2.new(0.5, -260, 0.5, -290)
     main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
@@ -627,21 +706,22 @@ local function buildUI()
     stroke.Thickness = 1.5
 
     mainFrame = main
-    toggleBtn = toggle
 
-    -- Drag functionality (main frame)
+    -- ========================================================
+    -- DRAG FUNCTION (generic)
+    -- ========================================================
     local function makeDraggable(frame, handle)
         local dragging = false
         local dragStart, startPos
 
-        local function onStart(inp)
+        handle.InputBegan:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
                 dragging = true
                 dragStart = inp.Position
                 startPos = frame.Position
             end
-        end
-        local function onMove(inp)
+        end)
+        addConn(UserInputService.InputChanged:Connect(function(inp)
             if dragging then
                 local delta = inp.Position - dragStart
                 frame.Position = UDim2.new(
@@ -649,19 +729,17 @@ local function buildUI()
                     startPos.Y.Scale, startPos.Y.Offset + delta.Y
                 )
             end
-        end
-        local function onEnd(inp)
+        end))
+        addConn(UserInputService.InputEnded:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
                 dragging = false
             end
-        end
-
-        handle.InputBegan:Connect(onStart)
-        addConn(UserInputService.InputChanged:Connect(onMove))
-        addConn(UserInputService.InputEnded:Connect(onEnd))
+        end))
     end
 
-    -- Title bar
+    -- ========================================================
+    -- TITLE BAR
+    -- ========================================================
     local titleBar = Instance.new("Frame")
     titleBar.Name = "TitleBar"
     titleBar.Size = UDim2.new(1, 0, 0, 44)
@@ -674,7 +752,7 @@ local function buildUI()
     titleText.Size = UDim2.new(1, -100, 1, 0)
     titleText.Position = UDim2.new(0, 16, 0, 0)
     titleText.BackgroundTransparency = 1
-    titleText.Text = "STK ChairWare Hub  •  Ultimate"
+    titleText.Text = "Nell Hub  •  Survive the Killer"
     titleText.TextColor3 = Color3.fromRGB(210, 190, 255)
     titleText.Font = Enum.Font.GothamBold
     titleText.TextSize = 15
@@ -695,26 +773,23 @@ local function buildUI()
 
     makeDraggable(main, titleBar)
 
-    -- Minimize behavior
+    -- Minimize button
     minBtn.MouseButton1Click:Connect(function()
         main.Visible = false
-        toggle.Visible = true
+        logo.Visible = true
     end)
 
-    -- Toggle button click → show/hide main
-    toggle.MouseButton1Click:Connect(function()
-        main.Visible = not main.Visible
-    end)
-
-    -- Drag toggle button itself
+    -- ========================================================
+    -- DRAGGABLE LOGO BUTTON + CLICK
+    -- ========================================================
     do
         local dragT = false
         local dStart, sPos, moved = nil, nil, false
-        toggle.InputBegan:Connect(function(inp)
+        logo.InputBegan:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
                 dragT = true
                 dStart = inp.Position
-                sPos = toggle.Position
+                sPos = logo.Position
                 moved = false
             end
         end)
@@ -722,7 +797,7 @@ local function buildUI()
             if dragT then
                 local delta = inp.Position - dStart
                 if delta.Magnitude > 5 then moved = true end
-                toggle.Position = UDim2.new(
+                logo.Position = UDim2.new(
                     sPos.X.Scale, sPos.X.Offset + delta.X,
                     sPos.Y.Scale, sPos.Y.Offset + delta.Y
                 )
@@ -733,7 +808,7 @@ local function buildUI()
                 dragT = false
             end
         end))
-        toggle.MouseButton1Click:Connect(function()
+        logo.MouseButton1Click:Connect(function()
             if not moved then
                 main.Visible = not main.Visible
             end
@@ -741,15 +816,21 @@ local function buildUI()
     end
 
     -- ========================================================
-    -- TABS (absolute grid)
+    -- TABS — GRID 5 KOLOM (auto-fit width)
     -- ========================================================
     local tabs = {"ESP", "Aimbot", "Movement", "Teleport", "Misc"}
-    local tabW, tabH = 96, 30
+    local tabCount = #tabs
+    local tabGap = 4
+    local tabMargin = 8
+    local availableWidth = 520 - (tabMargin * 2) - (tabGap * (tabCount - 1))
+    local tabW = math.floor(availableWidth / tabCount)
+    local tabH = 30
     local tabY = 50
+
     for i, name in ipairs(tabs) do
         local btn = Instance.new("TextButton")
         btn.Size = UDim2.new(0, tabW, 0, tabH)
-        btn.Position = UDim2.new(0, 8 + (i - 1) * (tabW + 4), 0, tabY)
+        btn.Position = UDim2.new(0, tabMargin + (i - 1) * (tabW + tabGap), 0, tabY)
         btn.BackgroundColor3 = Color3.fromRGB(30, 28, 40)
         btn.BorderSizePixel = 0
         btn.Text = name
@@ -826,7 +907,9 @@ local function buildUI()
         knob.Parent = tog
         Instance.new("UICorner", knob).CornerRadius = UDim.new(0, 8)
 
+        local state = tbl[key]
         local function apply(v)
+            state = v
             tbl[key] = v
             if v then
                 tog.BackgroundColor3 = Color3.fromRGB(120, 80, 210)
@@ -836,20 +919,20 @@ local function buildUI()
                 knob.Position = UDim2.new(0, 3, 0.5, -8)
             end
         end
-        tog.MouseButton1Click:Connect(function() apply(not tbl[key]) end)
-        apply(tbl[key])
-        toggleRefs[tbl] = toggleRefs[tbl] or {}
-        toggleRefs[tbl][key] = apply
+        tog.MouseButton1Click:Connect(function() apply(not state) end)
+        apply(state)
         return row
     end
 
     local function buildSlider(page, text, tbl, key, min, max, step, isFloat)
         local row = newRow(page, 54)
+        local currentVal = tonumber(tbl[key]) or min
+
         local lbl = Instance.new("TextLabel")
         lbl.Size = UDim2.new(1, -100, 0, 18)
         lbl.Position = UDim2.new(0, 14, 0, 4)
         lbl.BackgroundTransparency = 1
-        lbl.Text = text .. ": " .. tostring(tbl[key])
+        lbl.Text = text .. ": " .. tostring(currentVal)
         lbl.TextColor3 = Color3.fromRGB(220, 215, 240)
         lbl.Font = Enum.Font.Gotham
         lbl.TextSize = 12
@@ -904,12 +987,8 @@ local function buildUI()
         Instance.new("UICorner", knob).CornerRadius = UDim.new(0, 7)
 
         local function apply(v)
-            v = math.clamp(v, min, max)
-            if not isFloat then
-                v = math.floor(v / step + 0.5) * step
-            else
-                v = math.floor(v * 100 + 0.5) / 100
-            end
+            v = roundStep(v, min, max, step, isFloat)
+            currentVal = v
             tbl[key] = v
             local pct = (v - min) / (max - min)
             lbl.Text = text .. ": " .. tostring(v)
@@ -917,12 +996,15 @@ local function buildUI()
             knob.Position = UDim2.new(pct, -7, 0.5, -7)
         end
 
-        minus.MouseButton1Click:Connect(function() apply(tbl[key] - step) end)
-        plus.MouseButton1Click:Connect(function() apply(tbl[key] + step) end)
+        minus.MouseButton1Click:Connect(function() apply(currentVal - step) end)
+        plus.MouseButton1Click:Connect(function() apply(currentVal + step) end)
 
         local dragging = false
         local function fromX(x)
-            local pct = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+            local absX = bar.AbsolutePosition.X
+            local absW = bar.AbsoluteSize.X
+            if absW <= 0 then return end
+            local pct = math.clamp((x - absX) / absW, 0, 1)
             local raw = min + pct * (max - min)
             apply(raw)
         end
@@ -942,9 +1024,7 @@ local function buildUI()
                 fromX(inp.Position.X)
             end
         end))
-        apply(tbl[key])
-        sliderRefs[tbl] = sliderRefs[tbl] or {}
-        sliderRefs[tbl][key] = apply
+        apply(currentVal)
         return row
     end
 
@@ -996,7 +1076,6 @@ local function buildUI()
     local aimItems = {
         buildToggle(aimPage, "Aimbot Enabled (hold E)", Cfg.Aimbot, "Enabled"),
         buildToggle(aimPage, "Team Check", Cfg.Aimbot, "TeamCheck"),
-        buildToggle(aimPage, "Silent Aim", Cfg.Aimbot, "Silent"),
         buildSlider(aimPage, "FOV", Cfg.Aimbot, "FOV", 20, 500, 10, false),
         buildSlider(aimPage, "Smoothness", Cfg.Aimbot, "Smoothness", 0.05, 1, 0.05, true),
     }
@@ -1061,7 +1140,8 @@ local function buildUI()
         buildToggle(miscPage, "Auto Escape", Cfg.Auto, "AutoEscape"),
         buildToggle(miscPage, "Anti Kill (TP away)", Cfg.Auto, "AntiKill"),
         buildButton(miscPage, "Destroy UI", function()
-            gui:Destroy()
+            destroyed = true
+            safeCall(function() gui:Destroy() end)
             for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
             table.clear(Connections)
         end),
@@ -1102,6 +1182,7 @@ local function start()
     end))
 
     addConn(RunService.RenderStepped:Connect(function()
+        if destroyed then return end
         safeCall(updateESP)
         safeCall(updateChams)
         safeCall(aimStep)
@@ -1116,11 +1197,12 @@ local function start()
     end))
 
     addConn(RunService.Heartbeat:Connect(function()
+        if destroyed then return end
         safeCall(movementStep)
         safeCall(miscStep)
     end))
 
-    print("[STK_ChairWare] Ultimate loaded — Mobile + PC, toggle button aktif.")
+    print("[Nell Hub] loaded — Mobile + PC, logo toggle aktif.")
 end
 
 start()
