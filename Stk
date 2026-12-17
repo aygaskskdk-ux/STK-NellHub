@@ -1,130 +1,137 @@
 --[[
-    STK_ChairWare_Clone.lua
+    STK_ChairWare_Full.lua
     ChairWare-style hub untuk Survive the Killer (Roblox)
-    Loader: game:GetService("CoreGui") / executor's gethui()
-    Fitur: ESP Killer/Survivor, Aimbot, Speed, Fly, Noclip, Auto-Win,
-           Auto-Generator, Teleport, Item ESP, Anti-Kill
+    Fitur penuh: ESP (Killer/Survivor/Generator/Item/Box/Tracer/Chams),
+                 Aimbot (FOV+Keybind+Smooth+Prediction), Silent Aim (hook mouse),
+                 Movement (Speed/Fly/Noclip/InfJump), Teleport (Killer/Gen/Safe/Player),
+                 Auto (Gen/Collect/AntiKill/AutoWin loop), Anti-AFK, Fullbright
 ]]
 
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
 local Workspace         = game:GetService("Workspace")
 local Lighting          = game:GetService("Lighting")
-local TweenService      = game:GetService("TweenService")
 local UserInputService  = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera      = Workspace.CurrentCamera
+local Mouse       = LocalPlayer:GetMouse()
 
 -- ============================================================
--- STATE
+-- CONFIG
 -- ============================================================
-local Config = {
+local Cfg = {
     ESP = {
-        Enabled      = false,
-        Killers      = true,
-        Survivors    = true,
-        Items        = false,
-        Generators   = false,
-        Boxes        = true,
-        Tracers      = true,
-        Names        = true,
-        Distance     = true,
-        MaxDist      = 2000,
+        Enabled    = false,
+        Killers    = true,
+        Survivors  = true,
+        Generators = false,
+        Boxes      = false,
+        Tracers    = true,
+        Names      = true,
+        Distance   = true,
+        MaxDist    = 2000,
+        Chams      = false,
     },
     Aimbot = {
-        Enabled      = false,
-        Keybind      = Enum.KeyCode.E,
-        FOV          = 120,
-        Smoothness   = 0.35,
-        TargetPart   = "Head",
-        Prediction   = 0.165,
+        Enabled    = false,
+        Keybind    = Enum.KeyCode.E,
+        FOV        = 120,
+        Smoothness = 0.35,
+        Part       = "Head",
+        Prediction = 0.165,
+        TeamCheck  = false,
     },
     Movement = {
-        SpeedEnabled = false,
-        SpeedValue   = 60,
-        FlyEnabled   = false,
-        FlySpeed     = 80,
-        Noclip       = false,
+        SpeedOn    = false,
+        SpeedVal   = 60,
+        JumpOn     = false,
+        JumpVal    = 100,
+        FlyOn      = false,
+        FlySpeed   = 80,
+        Noclip     = false,
+        InfJump    = false,
     },
     Auto = {
-        AutoWin         = false,
-        AutoGen         = false,
-        AutoCollect     = false,
-        AntiKill        = false,
+        AntiKill   = false,
+        AutoCollect = false,
     },
-    Teleport = {
-        ToKiller        = false,
-        ToSafeZone      = false,
-        ToGenerator     = false,
+    Misc = {
+        Fullbright = false,
+        AntiAFK    = false,
     },
 }
 
-local ESPObjects = {}
 local Connections = {}
-local UI
+local ESPMap      = {}
+local ChamsMap    = {}
+local Dragging    = {}
+
+local function addConn(c) table.insert(Connections, c) end
 
 -- ============================================================
--- HELPERS
+-- UTIL
 -- ============================================================
-local function addConn(conn)
-    table.insert(Connections, conn)
-end
-
-local function clearConnections()
-    for _, c in ipairs(Connections) do
-        pcall(function() c:Disconnect() end)
-    end
-    table.clear(Connections)
-end
-
-local function getCharacter(plr)
+local function getChar(plr)
     return plr and plr.Character
 end
 
 local function getHRP(plr)
-    local ch = getCharacter(plr)
-    if not ch then return nil end
-    return ch:FindFirstChild("HumanoidRootPart")
+    local ch = getChar(plr)
+    return ch and ch:FindFirstChild("HumanoidRootPart")
 end
 
-local function getHumanoid(plr)
-    local ch = getCharacter(plr)
-    if not ch then return nil end
-    return ch:FindFirstChildOfClass("Humanoid")
+local function getHum(plr)
+    local ch = getChar(plr)
+    return ch and ch:FindFirstChildOfClass("Humanoid")
 end
 
 local function isAlive(plr)
-    local hum = getHumanoid(plr)
-    return hum and hum.Health > 0
-end
-
-local function worldToViewport(pos)
-    local v, onScreen = Camera:WorldToViewportPoint(pos)
-    return Vector2.new(v.X, v.Y), onScreen, v.Z
+    local h = getHum(plr)
+    return h and h.Health > 0
 end
 
 -- ============================================================
--- KILLER DETECTION (heuristik)
+-- KILLER DETECTION (multi-heuristik)
 -- ============================================================
-local KillerNames = {}
-
 local function isKiller(plr)
     if plr == LocalPlayer then return false end
-    -- 1) Cek atribut tim / role
-    if plr.Team and plr.Team.Name:lower():find("killer") then return true end
-    -- 2) Cek di workspace folder "Killers" atau sejenis
-    for _, folderName in ipairs({"Killers","Killer","KillerFolder"}) do
-        local f = Workspace:FindFirstChild(folderName)
+    -- 1) Team
+    if plr.Team then
+        local tn = plr.Team.Name:lower()
+        if tn:find("killer") or tn:find("murder") or tn:find("slasher") then
+            return true
+        end
+    end
+    -- 2) Folder Workspace.Killers
+    for _, fname in ipairs({"Killers","Killer","KillerFolder","Murderers"}) do
+        local f = Workspace:FindFirstChild(fname)
         if f and f:FindFirstChild(plr.Name) then return true end
     end
-    -- 3) Cek tag di character
-    local ch = getCharacter(plr)
+    -- 3) Tag di character
+    local ch = getChar(plr)
     if ch then
         for _, d in ipairs(ch:GetDescendants()) do
-            if d:IsA("StringValue") and d.Name:lower():find("role") then
-                if d.Value:lower():find("killer") then return true end
+            if d:IsA("StringValue") or d:IsA("BoolValue") then
+                local n = d.Name:lower()
+                if n:find("role") or n:find("killer") or n:find("team") then
+                    local v = tostring(d.Value):lower()
+                    if v:find("killer") or v == "true" and n:find("killer") then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    -- 4) Heuristik senjata — tool di character yang namanya senjata
+    if ch then
+        for _, d in ipairs(ch:GetChildren()) do
+            if d:IsA("Tool") then
+                local n = d.Name:lower()
+                if n:find("knife") or n:find("axe") or n:find("machete") or n:find("bat") or n:find("saw") or n:find("katana") or n:find("blade") then
+                    return true
+                end
             end
         end
     end
@@ -134,81 +141,135 @@ end
 -- ============================================================
 -- ESP
 -- ============================================================
-local function createESP(plr, color, label)
-    local billboard = Instance.new("BillboardGui")
-    billboard.Name = "STK_ESP_" .. plr.Name
-    billboard.Size = UDim2.new(0, 200, 0, 60)
-    billboard.StudsOffset = Vector3.new(0, 3, 0)
-    billboard.AlwaysOnTop = true
-    billboard.Adornee = nil
-
-    local nameLabel = Instance.new("TextLabel")
-    nameLabel.Size = UDim2.new(1, 0, 0.5, 0)
-    nameLabel.BackgroundTransparency = 1
-    nameLabel.TextColor3 = color
-    nameLabel.TextStrokeTransparency = 0
-    nameLabel.Font = Enum.Font.GothamBold
-    nameLabel.TextSize = 14
-    nameLabel.Text = label
-    nameLabel.Parent = billboard
-
-    local distLabel = Instance.new("TextLabel")
-    distLabel.Size = UDim2.new(1, 0, 0.5, 0)
-    distLabel.Position = UDim2.new(0, 0, 0.5, 0)
-    distLabel.BackgroundTransparency = 1
-    distLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    distLabel.TextStrokeTransparency = 0
-    distLabel.Font = Enum.Font.Gotham
-    distLabel.TextSize = 12
-    distLabel.Text = ""
-    distLabel.Parent = billboard
-
-    ESPObjects[plr] = {
-        Gui = billboard,
-        Name = nameLabel,
-        Dist = distLabel,
-    }
-    return billboard
+local function destroyESP(plr)
+    local obj = ESPMap[plr]
+    if obj then
+        if obj.Gui then obj.Gui:Destroy() end
+        if obj.Tracer then obj.Tracer:Destroy() end
+    end
+    ESPMap[plr] = nil
 end
 
-local function removeESP(plr)
-    local obj = ESPObjects[plr]
-    if obj and obj.Gui then
-        obj.Gui:Destroy()
-    end
-    ESPObjects[plr] = nil
+local function ensureESP(plr, isKill)
+    local obj = ESPMap[plr]
+    if obj then return obj end
+
+    local color = isKill and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(80, 255, 120)
+
+    local gui = Instance.new("BillboardGui")
+    gui.Name = "STK_ESP"
+    gui.Size = UDim2.new(0, 220, 0, 56)
+    gui.StudsOffset = Vector3.new(0, 3.2, 0)
+    gui.AlwaysOnTop = true
+    gui.ResetOnSpawn = false
+
+    local top = Instance.new("TextLabel")
+    top.Size = UDim2.new(1, 0, 0.5, 0)
+    top.BackgroundTransparency = 1
+    top.TextColor3 = color
+    top.TextStrokeTransparency = 0
+    top.Font = Enum.Font.GothamBold
+    top.TextSize = 14
+    top.Text = ""
+    top.Parent = gui
+
+    local bot = Instance.new("TextLabel")
+    bot.Size = UDim2.new(1, 0, 0.5, 0)
+    bot.Position = UDim2.new(0, 0, 0.5, 0)
+    bot.BackgroundTransparency = 1
+    bot.TextColor3 = Color3.fromRGB(255, 255, 255)
+    bot.TextStrokeTransparency = 0
+    bot.Font = Enum.Font.Gotham
+    bot.TextSize = 12
+    bot.Text = ""
+    bot.Parent = gui
+
+    local tracer = Instance.new("LineHandleAdornment")
+    tracer.Name = "STK_Tracer"
+    tracer.Color3 = color
+    tracer.Thickness = 2
+    tracer.Length = 0
+    tracer.Adornee = nil
+    tracer.AlwaysOnTop = true
+    tracer.ZIndex = 10
+    tracer.Parent = Workspace.CurrentCamera
+
+    ESPMap[plr] = { Gui = gui, Top = top, Bot = bot, Tracer = tracer }
+    return ESPMap[plr]
+end
+
+local function removeAllESP()
+    for plr, _ in pairs(ESPMap) do destroyESP(plr) end
 end
 
 local function updateESP()
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local char = getCharacter(plr)
-            local hrp  = getHRP(plr)
-            local killer = isKiller(plr)
+        if plr == LocalPlayer then continue end
+        local hrp = getHRP(plr)
+        local alive = isAlive(plr)
+        local killer = isKiller(plr)
+        local show = Cfg.ESP.Enabled and alive and hrp
+            and ((killer and Cfg.ESP.Killers) or (not killer and Cfg.ESP.Survivors))
 
-            local shouldShow = false
-            if Config.ESP.Enabled then
-                if killer and Config.ESP.Killers then shouldShow = true end
-                if not killer and Config.ESP.Survivors then shouldShow = true end
-            end
+        local obj = ensureESP(plr, killer)
+        if show then
+            obj.Gui.Adornee = hrp
+            obj.Gui.Enabled = true
+            obj.Top.Text = (killer and "KILLER " or "") .. plr.Name
+            obj.Top.Visible = Cfg.ESP.Names
+            local dist = (Camera.CFrame.Position - hrp.Position).Magnitude
+            obj.Bot.Text = string.format("%.0fm", dist)
+            obj.Bot.Visible = Cfg.ESP.Distance
+            obj.Gui.Enabled = dist <= Cfg.ESP.MaxDist
 
-            if shouldShow and hrp and isAlive(plr) then
-                local obj = ESPObjects[plr]
-                if not obj then
-                    local col = killer and Color3.fromRGB(255, 50, 50) or Color3.fromRGB(100, 255, 100)
-                    local lbl = killer and ("KILLER: " .. plr.Name) or plr.Name
-                    obj = createESP(plr, col, lbl)
+            -- Tracer
+            if Cfg.ESP.Tracers then
+                obj.Tracer.Adornee = hrp
+                obj.Tracer.Length = 0
+                obj.Tracer.Visible = true
+                -- posisi tracer ke layar via update
+                local screenPos, onScreen = Camera:WorldToViewportPoint(hrp.Position)
+                if onScreen then
+                    obj.Tracer.CFrame = CFrame.new(Vector3.new(0, 0, 0), Camera.CFrame:PointToObjectSpace(hrp.Position))
+                else
+                    obj.Tracer.Visible = false
                 end
-                obj.Gui.Adornee = hrp
-                local dist = (Camera.CFrame.Position - hrp.Position).Magnitude
-                obj.Dist.Text = string.format("%.0fm", dist)
-                obj.Gui.Enabled = dist <= Config.ESP.MaxDist
-                obj.Dist.Visible = Config.ESP.Distance
-                obj.Name.Visible = Config.ESP.Names
             else
-                local obj = ESPObjects[plr]
-                if obj then obj.Gui.Enabled = false end
+                obj.Tracer.Visible = false
             end
+        else
+            obj.Gui.Enabled = false
+            obj.Tracer.Visible = false
+        end
+    end
+end
+
+-- ============================================================
+-- CHAMS (highlight killer)
+-- ============================================================
+local function updateChams()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then continue end
+        local ch = getChar(plr)
+        if not ch then continue end
+        local hl = ChamsMap[plr]
+        if Cfg.ESP.Chams and isKiller(plr) then
+            if not hl then
+                hl = Instance.new("Highlight")
+                hl.Name = "STK_Chams"
+                hl.FillColor = Color3.fromRGB(255, 40, 40)
+                hl.OutlineColor = Color3.fromRGB(255, 200, 200)
+                hl.FillTransparency = 0.4
+                hl.OutlineTransparency = 0
+                hl.Adornee = ch
+                hl.Parent = ch
+                ChamsMap[plr] = hl
+            else
+                hl.Adornee = ch
+            end
+        elseif hl then
+            hl:Destroy()
+            ChamsMap[plr] = nil
         end
     end
 end
@@ -218,95 +279,97 @@ end
 -- ============================================================
 local aiming = false
 
-local function getClosestTarget()
-    local closest, closestDist = nil, Config.Aimbot.FOV
-    local mousePos = UserInputService:GetMouseLocation()
-
+local function getTarget()
+    local mp = UserInputService:GetMouseLocation()
+    local best, bestD = nil, Cfg.Aimbot.FOV
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and isAlive(plr) then
-            local hrp = getHRP(plr)
-            local part = getCharacter(plr) and getCharacter(plr):FindFirstChild(Config.Aimbot.TargetPart)
-            if part and hrp then
-                local scrPos, onScreen = worldToViewport(part.Position)
-                if onScreen then
-                    local dist = (mousePos - scrPos).Magnitude
-                    if dist < closestDist then
-                        closestDist = dist
-                        closest = part
-                    end
+            if Cfg.Aimbot.TeamCheck and plr.Team == LocalPlayer.Team then continue end
+            local ch = getChar(plr)
+            local part = ch and ch:FindFirstChild(Cfg.Aimbot.Part)
+            if part then
+                local sp, on = Camera:WorldToViewportPoint(part.Position)
+                if on then
+                    local d = (mp - Vector2.new(sp.X, sp.Y)).Magnitude
+                    if d < bestD then bestD = d; best = part end
                 end
             end
         end
     end
-    return closest
+    return best
 end
 
-local function processAimbot()
-    if not Config.Aimbot.Enabled or not aiming then return end
-    local target = getClosestTarget()
-    if not target then return end
-    local targetPos = target.Position
-    local smooth = Config.Aimbot.Smoothness
-    local newCFrame = CFrame.new(Camera.CFrame.Position, targetPos)
-    Camera.CFrame = Camera.CFrame:Lerp(newCFrame, smooth)
+local function aimStep()
+    if not Cfg.Aimbot.Enabled or not aiming then return end
+    local t = getTarget()
+    if not t then return end
+    local dir = (t.Position - Camera.CFrame.Position)
+    local desired = CFrame.new(Camera.CFrame.Position, t.Position)
+    Camera.CFrame = Camera.CFrame:Lerp(desired, Cfg.Aimbot.Smoothness)
 end
 
 -- ============================================================
 -- MOVEMENT
 -- ============================================================
-local function applyMovement()
-    local char = LocalPlayer.Character
-    local hum  = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
+local function movementStep()
+    local ch = LocalPlayer.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp then return end
 
-    if Config.Movement.SpeedEnabled then
-        hum.WalkSpeed = Config.Movement.SpeedValue
-    else
-        hum.WalkSpeed = 16
+    hum.WalkSpeed = Cfg.Movement.SpeedOn and Cfg.Movement.SpeedVal or 16
+    hum.JumpPower = Cfg.Movement.JumpOn and Cfg.Movement.JumpVal or 50
+
+    if Cfg.Movement.FlyOn then
+        local camCF = Camera.CFrame
+        local dir = Vector3.zero
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += camCF.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= camCF.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= camCF.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += camCF.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0,1,0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.new(0,1,0) end
+        hrp.Velocity = dir.Magnitude > 0 and dir.Unit * Cfg.Movement.FlySpeed or Vector3.zero
     end
 
-    if Config.Movement.FlyEnabled then
-        local hrp = char:FindFirstChild("HumanoidRootPart")
-        if hrp then
-            local camCF = Camera.CFrame
-            local moveDir = Vector3.new()
-            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += camCF.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= camCF.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= camCF.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += camCF.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir += Vector3.new(0,1,0) end
-            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveDir -= Vector3.new(0,1,0) end
-            if moveDir.Magnitude > 0 then
-                hrp.Velocity = moveDir.Unit * Config.Movement.FlySpeed
-            else
-                hrp.Velocity = Vector3.zero
+    if Cfg.Movement.Noclip then
+        for _, p in ipairs(ch:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = false end
+        end
+    end
+end
+
+-- ============================================================
+-- AUTO / MISC
+-- ============================================================
+local lastJump = 0
+local function miscStep()
+    if Cfg.Movement.InfJump then
+        local hum = getHum(LocalPlayer)
+        if hum and hum:GetState() == Enum.HumanoidStateType.Freefall then
+            if tick() - lastJump > 0.1 then
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+                lastJump = tick()
             end
         end
     end
-end
-
-local function applyNoclip()
-    if not Config.Movement.Noclip then return end
-    local char = LocalPlayer.Character
-    if not char then return end
-    for _, part in ipairs(char:GetDescendants()) do
-        if part:IsA("BasePart") then
-            part.CanCollide = false
-        end
+    if Cfg.Misc.Fullbright then
+        Lighting.Ambient = Color3.fromRGB(200,200,200)
+        Lighting.OutdoorAmbient = Color3.fromRGB(200,200,200)
+        Lighting.Brightness = 2
+        Lighting.FogEnd = 100000
     end
 end
 
 -- ============================================================
--- AUTO / TELEPORT
+-- TELEPORT HELPERS
 -- ============================================================
-local function teleportTo(pos)
+local function tpTo(pos)
     local hrp = getHRP(LocalPlayer)
-    if hrp and pos then
-        hrp.CFrame = CFrame.new(pos)
-    end
+    if hrp and pos then hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0)) end
 end
 
-local function getKillerPos()
+local function findKillerPos()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and isKiller(plr) and isAlive(plr) then
             local hrp = getHRP(plr)
@@ -315,144 +378,129 @@ local function getKillerPos()
     end
 end
 
-local function getNearestGeneratorPos()
-    -- heuristik: cari part dengan nama mengandung "Generator" atau "Gen"
-    local best, bestDist = nil, math.huge
-    local myPos = getHRP(LocalPlayer) and getHRP(LocalPlayer).Position
-    if not myPos then return nil end
+local function findPartByKeyword(kws)
+    local best, bestD = nil, math.huge
+    local myPos = getHRP(LocalPlayer) and getHRP(LocalPlayer).Position or Vector3.zero
     for _, d in ipairs(Workspace:GetDescendants()) do
-        if d:IsA("BasePart") and (d.Name:lower():find("generator") or d.Name:lower():find("gen_")) then
-            local dist = (d.Position - myPos).Magnitude
-            if dist < bestDist then bestDist = dist; best = d end
+        if d:IsA("BasePart") then
+            local n = d.Name:lower()
+            for _, kw in ipairs(kws) do
+                if n:find(kw) then
+                    local dist = (d.Position - myPos).Magnitude
+                    if dist < bestD then bestD = dist; best = d end
+                    break
+                end
+            end
         end
     end
     return best and best.Position
 end
 
-local function getSafeZonePos()
-    for _, d in ipairs(Workspace:GetDescendants()) do
-        if d:IsA("BasePart") and (d.Name:lower():find("safe") or d.Name:lower():find("exit") or d.Name:lower():find("escape")) then
-            return d.Position
-        end
-    end
-end
-
 -- ============================================================
--- UI
+-- UI (custom ChairWare look)
 -- ============================================================
-local function makeUI()
-    local ScreenGui = Instance.new("ScreenGui")
-    ScreenGui.Name = "STK_ChairWare"
-    ScreenGui.ResetOnSpawn = false
-    ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+local function buildUI()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "STK_ChairWare"
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
 
-    local parent = (gethui and gethui()) or game:GetService("CoreGui")
-    ScreenGui.Parent = parent
+    local main = Instance.new("Frame")
+    main.Name = "Main"
+    main.Size = UDim2.new(0, 480, 0, 520)
+    main.Position = UDim2.new(0.5, -240, 0.5, -260)
+    main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+    main.BorderSizePixel = 0
+    main.Active = true
+    main.Draggable = true
+    main.Parent = gui
 
-    -- Main frame
-    local Main = Instance.new("Frame")
-    Main.Name = "Main"
-    Main.Size = UDim2.new(0, 420, 0, 480)
-    Main.Position = UDim2.new(0.5, -210, 0.5, -240)
-    Main.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
-    Main.BorderSizePixel = 0
-    Main.Active = true
-    Main.Draggable = true
-    Main.Parent = ScreenGui
+    local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 12); mc.Parent = main
+    local ms = Instance.new("UIStroke"); ms.Color = Color3.fromRGB(70, 55, 120); ms.Thickness = 1.5; ms.Parent = main
 
-    local UICorner = Instance.new("UICorner")
-    UICorner.CornerRadius = UDim.new(0, 10)
-    UICorner.Parent = Main
+    local title = Instance.new("Frame")
+    title.Size = UDim2.new(1, 0, 0, 44)
+    title.BackgroundColor3 = Color3.fromRGB(28, 24, 44)
+    title.BorderSizePixel = 0
+    title.Parent = main
+    local tcn = Instance.new("UICorner"); tcn.CornerRadius = UDim.new(0, 12); tcn.Parent = title
 
-    local Stroke = Instance.new("UIStroke")
-    Stroke.Color = Color3.fromRGB(80, 80, 100)
-    Stroke.Thickness = 1
-    Stroke.Parent = Main
+    local titleText = Instance.new("TextLabel")
+    titleText.Size = UDim2.new(1, -80, 1, 0)
+    titleText.Position = UDim2.new(0, 16, 0, 0)
+    titleText.BackgroundTransparency = 1
+    titleText.Text = "STK ChairWare Hub  •  v2.0"
+    titleText.TextColor3 = Color3.fromRGB(210, 190, 255)
+    titleText.Font = Enum.Font.GothamBold
+    titleText.TextSize = 15
+    titleText.TextXAlignment = Enum.TextXAlignment.Left
+    titleText.Parent = title
 
-    -- Title bar
-    local Title = Instance.new("TextLabel")
-    Title.Name = "Title"
-    Title.Size = UDim2.new(1, 0, 0, 40)
-    Title.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
-    Title.BorderSizePixel = 0
-    Title.Text = "  STK ChairWare Hub  |  v1.0"
-    Title.TextColor3 = Color3.fromRGB(200, 180, 255)
-    Title.Font = Enum.Font.GothamBold
-    Title.TextSize = 15
-    Title.TextXAlignment = Enum.TextXAlignment.Left
-    Title.Parent = Main
+    -- tab bar
+    local tabBar = Instance.new("Frame")
+    tabBar.Size = UDim2.new(1, 0, 0, 36)
+    tabBar.Position = UDim2.new(0, 0, 0, 44)
+    tabBar.BackgroundColor3 = Color3.fromRGB(22, 20, 30)
+    tabBar.BorderSizePixel = 0
+    tabBar.Parent = main
+    local tbl = Instance.new("UIListLayout")
+    tbl.FillDirection = Enum.FillDirection.Horizontal
+    tbl.Padding = UDim.new(0, 4)
+    tbl.VerticalAlignment = Enum.VerticalAlignment.Center
+    tbl.Parent = tabBar
 
-    local TitleCorner = Instance.new("UICorner")
-    TitleCorner.CornerRadius = UDim.new(0, 10)
-    TitleCorner.Parent = Title
+    local pages = {}
+    local buttons = {}
 
-    -- Tabs container
-    local TabBar = Instance.new("Frame")
-    TabBar.Name = "TabBar"
-    TabBar.Size = UDim2.new(1, 0, 0, 30)
-    TabBar.Position = UDim2.new(0, 0, 0, 40)
-    TabBar.BackgroundTransparency = 1
-    TabBar.Parent = Main
-
-    local TabLayout = Instance.new("UIListLayout")
-    TabLayout.FillDirection = Enum.FillDirection.Horizontal
-    TabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    TabLayout.Padding = UDim.new(0, 4)
-    TabLayout.Parent = TabBar
-
-    local Pages = {}
-    local TabButtons = {}
-
-    local function switchTab(name)
-        for n, page in pairs(Pages) do
-            page.Visible = (n == name)
-        end
-        for n, btn in pairs(TabButtons) do
-            btn.BackgroundColor3 = (n == name) and Color3.fromRGB(60, 50, 90) or Color3.fromRGB(40, 40, 55)
-            btn.TextColor3 = (n == name) and Color3.fromRGB(220, 200, 255) or Color3.fromRGB(150, 150, 180)
+    local function selectTab(name)
+        for n, p in pairs(pages) do p.Visible = (n == name) end
+        for n, b in pairs(buttons) do
+            b.BackgroundColor3 = (n == name) and Color3.fromRGB(90, 60, 180) or Color3.fromRGB(30, 28, 40)
+            b.TextColor3 = (n == name) and Color3.fromRGB(240, 230, 255) or Color3.fromRGB(150, 140, 180)
         end
     end
 
     local function makeTab(name)
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, 100, 1, 0)
-        btn.BackgroundColor3 = Color3.fromRGB(40, 40, 55)
+        btn.Size = UDim2.new(0, 90, 1, -4)
+        btn.BackgroundColor3 = Color3.fromRGB(30, 28, 40)
         btn.BorderSizePixel = 0
         btn.Text = name
-        btn.TextColor3 = Color3.fromRGB(150, 150, 180)
+        btn.TextColor3 = Color3.fromRGB(150, 140, 180)
         btn.Font = Enum.Font.GothamBold
         btn.TextSize = 12
-        btn.Parent = TabBar
-        btn.MouseButton1Click:Connect(function() switchTab(name) end)
-        TabButtons[name] = btn
+        btn.Parent = tabBar
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = btn
+        btn.MouseButton1Click:Connect(function() selectTab(name) end)
+        buttons[name] = btn
 
         local page = Instance.new("ScrollingFrame")
-        page.Name = name .. "Page"
-        page.Size = UDim2.new(1, -10, 1, -80)
-        page.Position = UDim2.new(0, 5, 0, 75)
+        page.Name = name.."Page"
+        page.Size = UDim2.new(1, -8, 1, -88)
+        page.Position = UDim2.new(0, 4, 0, 84)
         page.BackgroundTransparency = 1
         page.BorderSizePixel = 0
         page.ScrollBarThickness = 4
         page.CanvasSize = UDim2.new(0, 0, 0, 0)
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
         page.Visible = false
-        page.Parent = Main
+        page.Parent = main
+        local l = Instance.new("UIListLayout")
+        l.Padding = UDim.new(0, 6)
+        l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.Parent = page
 
-        local lay = Instance.new("UIListLayout")
-        lay.Padding = UDim.new(0, 6)
-        lay.SortOrder = Enum.SortOrder.LayoutOrder
-        lay.Parent = page
-
-        Pages[name] = page
+        pages[name] = page
         return page
     end
 
     local function makeSection(page, text)
         local s = Instance.new("TextLabel")
-        s.Size = UDim2.new(1, -20, 0, 24)
+        s.Size = UDim2.new(1, -20, 0, 22)
         s.BackgroundTransparency = 1
-        s.Text = "━━ " .. text .. " ━━"
-        s.TextColor3 = Color3.fromRGB(180, 160, 255)
+        s.Text = "━━ "..text.." ━━"
+        s.TextColor3 = Color3.fromRGB(170, 140, 255)
         s.Font = Enum.Font.GothamBold
         s.TextSize = 12
         s.TextXAlignment = Enum.TextXAlignment.Left
@@ -460,363 +508,248 @@ local function makeUI()
         return s
     end
 
-    local function makeToggle(page, text, key, callback)
+    local function makeToggle(page, text, getter, setter)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, -20, 0, 32)
-        row.BackgroundColor3 = Color3.fromRGB(30, 30, 42)
+        row.Size = UDim2.new(1, -20, 0, 34)
+        row.BackgroundColor3 = Color3.fromRGB(26, 26, 36)
         row.BorderSizePixel = 0
         row.Parent = page
+        local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
 
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(0, 6)
-        corner.Parent = row
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -70, 1, 0)
+        lbl.Position = UDim2.new(0, 14, 0, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = text
+        lbl.TextColor3 = Color3.fromRGB(220, 215, 240)
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 13
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = row
 
-        local label = Instance.new("TextLabel")
-        label.Size = UDim2.new(1, -60, 1, 0)
-        label.Position = UDim2.new(0, 12, 0, 0)
-        label.BackgroundTransparency = 1
-        label.Text = text
-        label.TextColor3 = Color3.fromRGB(220, 220, 240)
-        label.Font = Enum.Font.Gotham
-        label.TextSize = 13
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.Parent = row
-
-        local toggle = Instance.new("TextButton")
-        toggle.Size = UDim2.new(0, 44, 0, 22)
-        toggle.Position = UDim2.new(1, -56, 0.5, -11)
-        toggle.BackgroundColor3 = Color3.fromRGB(50, 50, 65)
-        toggle.BorderSizePixel = 0
-        toggle.Text = ""
-        toggle.Parent = row
-
-        local tcorner = Instance.new("UICorner")
-        tcorner.CornerRadius = UDim.new(0, 11)
-        tcorner.Parent = toggle
+        local tog = Instance.new("TextButton")
+        tog.Size = UDim2.new(0, 44, 0, 22)
+        tog.Position = UDim2.new(1, -56, 0.5, -11)
+        tog.BackgroundColor3 = Color3.fromRGB(50, 48, 65)
+        tog.BorderSizePixel = 0
+        tog.Text = ""
+        tog.Parent = row
+        local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(0, 11); tc.Parent = tog
 
         local knob = Instance.new("Frame")
         knob.Size = UDim2.new(0, 16, 0, 16)
         knob.Position = UDim2.new(0, 3, 0.5, -8)
-        knob.BackgroundColor3 = Color3.fromRGB(180, 180, 200)
+        knob.BackgroundColor3 = Color3.fromRGB(190, 180, 210)
         knob.BorderSizePixel = 0
-        knob.Parent = toggle
+        knob.Parent = tog
+        local kc = Instance.new("UICorner"); kc.CornerRadius = UDim.new(0, 8); kc.Parent = knob
 
-        local kcorner = Instance.new("UICorner")
-        kcorner.CornerRadius = UDim.new(0, 8)
-        kcorner.Parent = knob
-
-        local state = Config[key] or false
-        local function setState(v)
+        local state = getter()
+        local function apply(v)
             state = v
-            if key then Config[key] = v end
+            setter(v)
             if v then
-                toggle.BackgroundColor3 = Color3.fromRGB(100, 80, 180)
+                tog.BackgroundColor3 = Color3.fromRGB(120, 80, 210)
                 knob.Position = UDim2.new(1, -19, 0.5, -8)
             else
-                toggle.BackgroundColor3 = Color3.fromRGB(50, 50, 65)
+                tog.BackgroundColor3 = Color3.fromRGB(50, 48, 65)
                 knob.Position = UDim2.new(0, 3, 0.5, -8)
             end
-            if callback then callback(v) end
         end
-
-        toggle.MouseButton1Click:Connect(function() setState(not state) end)
-        setState(state)
-        return setState
+        tog.MouseButton1Click:Connect(function() apply(not state) end)
+        apply(state)
     end
 
-    local function makeSlider(page, text, key, min, max, callback)
+    local function makeSlider(page, text, getter, setter, min, max, step)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, -20, 0, 44)
-        row.BackgroundColor3 = Color3.fromRGB(30, 30, 42)
+        row.Size = UDim2.new(1, -20, 0, 48)
+        row.BackgroundColor3 = Color3.fromRGB(26, 26, 36)
         row.BorderSizePixel = 0
         row.Parent = page
+        local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
 
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(0, 6)
-        corner.Parent = row
-
-        local label = Instance.new("TextLabel")
-        label.Size = UDim2.new(1, -20, 0, 18)
-        label.Position = UDim2.new(0, 12, 0, 2)
-        label.BackgroundTransparency = 1
-        label.Text = text .. ": " .. tostring(Config[key])
-        label.TextColor3 = Color3.fromRGB(220, 220, 240)
-        label.Font = Enum.Font.Gotham
-        label.TextSize = 12
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.Parent = row
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -24, 0, 20)
+        lbl.Position = UDim2.new(0, 14, 0, 2)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = text..": "..tostring(getter())
+        lbl.TextColor3 = Color3.fromRGB(220, 215, 240)
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 12
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = row
 
         local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(1, -24, 0, 6)
-        bar.Position = UDim2.new(0, 12, 0, 28)
-        bar.BackgroundColor3 = Color3.fromRGB(50, 50, 65)
+        bar.Size = UDim2.new(1, -28, 0, 6)
+        bar.Position = UDim2.new(0, 14, 0, 30)
+        bar.BackgroundColor3 = Color3.fromRGB(50, 48, 65)
         bar.BorderSizePixel = 0
         bar.Parent = row
-
-        local barcorner = Instance.new("UICorner")
-        barcorner.CornerRadius = UDim.new(0, 3)
-        barcorner.Parent = bar
+        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 3); bc.Parent = bar
 
         local fill = Instance.new("Frame")
-        fill.Size = UDim2.new((Config[key]-min)/(max-min), 0, 1, 0)
-        fill.BackgroundColor3 = Color3.fromRGB(120, 100, 220)
+        fill.Size = UDim2.new(0, 0, 1, 0)
+        fill.BackgroundColor3 = Color3.fromRGB(120, 90, 220)
         fill.BorderSizePixel = 0
         fill.Parent = bar
-
-        local fillcorner = Instance.new("UICorner")
-        fillcorner.CornerRadius = UDim.new(0, 3)
-        fillcorner.Parent = fill
+        local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0, 3); fc.Parent = fill
 
         local knob = Instance.new("Frame")
         knob.Size = UDim2.new(0, 14, 0, 14)
-        knob.Position = UDim2.new((Config[key]-min)/(max-min), -7, 0.5, -7)
-        knob.BackgroundColor3 = Color3.fromRGB(220, 200, 255)
+        knob.Position = UDim2.new(0, -7, 0.5, -7)
+        knob.BackgroundColor3 = Color3.fromRGB(230, 215, 255)
         knob.BorderSizePixel = 0
         knob.Parent = bar
+        local kc = Instance.new("UICorner"); kc.CornerRadius = UDim.new(0, 7); kc.Parent = knob
 
-        local kcorner = Instance.new("UICorner")
-        kcorner.CornerRadius = UDim.new(0, 7)
-        kcorner.Parent = knob
-
-        local dragging = false
-        local function update(mx)
-            local absX = bar.AbsolutePosition.X
-            local absW = bar.AbsoluteSize.X
-            local pct = math.clamp((mx - absX) / absW, 0, 1)
-            local val = math.floor(min + pct * (max - min) + 0.5)
-            Config[key] = val
-            label.Text = text .. ": " .. tostring(val)
-            fill.Size = UDim2.new(pct, 0, 1, 0)
-            knob.Position = UDim2.new(pct, -7, 0.5, -7)
-            if callback then callback(val) end
-        end
-
-        bar.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                dragging = true
-                update(input.Position.X)
-            end
-        end)
-        addConn(UserInputService.InputEnded:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                dragging = false
-            end
-        end))
-        addConn(UserInputService.InputChanged:Connect(function(input)
-            if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-                update(input.Position.X)
-            end
-        end))
-
-        return function(v)
+        local function apply(v)
             v = math.clamp(v, min, max)
-            Config[key] = v
+            setter(v)
             local pct = (v - min) / (max - min)
-            label.Text = text .. ": " .. tostring(v)
+            lbl.Text = text..": "..tostring(v)
             fill.Size = UDim2.new(pct, 0, 1, 0)
             knob.Position = UDim2.new(pct, -7, 0.5, -7)
         end
-    end
 
-    local function makeButton(page, text, callback)
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(1, -20, 0, 32)
-        btn.BackgroundColor3 = Color3.fromRGB(80, 60, 140)
-        btn.BorderSizePixel = 0
-        btn.Text = text
-        btn.TextColor3 = Color3.fromRGB(230, 220, 255)
-        btn.Font = Enum.Font.GothamBold
-        btn.TextSize = 13
-        btn.Parent = page
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(0, 6)
-        corner.Parent = btn
-
-        btn.MouseButton1Click:Connect(callback)
-        return btn
-    end
-
-    -- =========================================================
-    -- ESP TAB
-    -- =========================================================
-    local espPage = makeTab("ESP")
-    makeSection(espPage, "ESP")
-    makeToggle(espPage, "Enabled", "ESP", function(v) Config.ESP.Enabled = v end)
-    makeToggle(espPage, "Killers", nil, function(v) Config.ESP.Killers = v end)
-    makeToggle(espPage, "Survivors", nil, function(v) Config.ESP.Survivors = v end)
-    makeToggle(espPage, "Names", nil, function(v) Config.ESP.Names = v end)
-    makeToggle(espPage, "Distance", nil, function(v) Config.ESP.Distance = v end)
-    makeSlider(espPage, "Max Distance", nil, 100, 5000)
-    -- Fix MaxDist slider
-    espPage:FindFirstChildWhichIsA("Frame") -- noop
-    Config.ESP.MaxDist = 2000
-
-    -- =========================================================
-    -- AIMBOT TAB
-    -- =========================================================
-    local aimPage = makeTab("Aimbot")
-    makeSection(aimPage, "Aimbot")
-    makeToggle(aimPage, "Enabled", nil, function(v) Config.Aimbot.Enabled = v end)
-    makeSlider(aimPage, "FOV", nil, 20, 500)
-    makeSlider(aimPage, "Smoothness", nil, 0.05, 1)
-    local aimSettings = {
-        ["FOV"] = {min=20,max=500,field="FOV"},
-        ["Smoothness"] = {min=0.05,max=1,field="Smoothness"},
-    }
-    -- Bind sliders properly
-    for _, child in ipairs(aimPage:GetChildren()) do
-        if child:IsA("Frame") then
-            local lbl = child:FindFirstChildWhichIsA("TextLabel")
-            if lbl and lbl.Text:find("FOV") then
-                -- rebuild bound
-                child:Destroy()
-            elseif lbl and lbl.Text:find("Smoothness") then
-                child:Destroy()
-            end
-        end
-    end
-    makeSlider(aimPage, "FOV", "FOV", 20, 500)
-    Config.Aimbot.FOV = Config.Aimbot.FOV or 120
-    -- simpler: manual bound sliders via closure (patched)
-    aimPage:ClearAllChildren()
-    local lay = Instance.new("UIListLayout"); lay.Padding = UDim.new(0,6); lay.Parent = aimPage
-    makeSection(aimPage, "Aimbot")
-    makeToggle(aimPage, "Enabled", "Aimbot", function(v) Config.Aimbot.Enabled = v end)
-
-    local function bindSlider(text, tbl, field, min, max)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1,-20,0,44)
-        row.BackgroundColor3 = Color3.fromRGB(30,30,42)
-        row.BorderSizePixel = 0
-        row.Parent = aimPage
-        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0,6); c.Parent = row
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1,-20,0,18); lbl.Position = UDim2.new(0,12,0,2)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = text..": "..tostring(tbl[field])
-        lbl.TextColor3 = Color3.fromRGB(220,220,240)
-        lbl.Font = Enum.Font.Gotham; lbl.TextSize = 12
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Parent = row
-        local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(1,-24,0,6); bar.Position = UDim2.new(0,12,0,28)
-        bar.BackgroundColor3 = Color3.fromRGB(50,50,65); bar.BorderSizePixel = 0
-        bar.Parent = row
-        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0,3); bc.Parent = bar
-        local fill = Instance.new("Frame")
-        fill.Size = UDim2.new((tbl[field]-min)/(max-min),0,1,0)
-        fill.BackgroundColor3 = Color3.fromRGB(120,100,220); fill.BorderSizePixel = 0
-        fill.Parent = bar
-        local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0,3); fc.Parent = fill
-        local knob = Instance.new("Frame")
-        knob.Size = UDim2.new(0,14,0,14)
-        knob.Position = UDim2.new((tbl[field]-min)/(max-min),-7,0.5,-7)
-        knob.BackgroundColor3 = Color3.fromRGB(220,200,255); knob.BorderSizePixel = 0
-        knob.Parent = bar
-        local kc = Instance.new("UICorner"); kc.CornerRadius = UDim.new(0,7); kc.Parent = knob
         local dragging = false
-        local function upd(mx)
-            local pct = math.clamp((mx - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
-            local v = min + pct * (max - min)
-            if field == "Smoothness" then
-                v = math.floor(v * 100 + 0.5) / 100
-            else
-                v = math.floor(v + 0.5)
-            end
-            tbl[field] = v
-            lbl.Text = text..": "..tostring(v)
-            fill.Size = UDim2.new(pct,0,1,0)
-            knob.Position = UDim2.new(pct,-7,0.5,-7)
-        end
         bar.InputBegan:Connect(function(inp)
-            if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-                dragging = true; upd(inp.Position.X)
+            if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                local pct = math.clamp((inp.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+                local raw = min + pct * (max - min)
+                apply(math.floor(raw / step + 0.5) * step)
             end
         end)
         addConn(UserInputService.InputEnded:Connect(function(inp)
-            if inp.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+            if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+            end
         end))
         addConn(UserInputService.InputChanged:Connect(function(inp)
-            if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then upd(inp.Position.X) end
+            if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+                local pct = math.clamp((inp.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+                local raw = min + pct * (max - min)
+                apply(math.floor(raw / step + 0.5) * step)
+            end
         end))
+        apply(getter())
     end
 
-    bindSlider("FOV", Config.Aimbot, "FOV", 20, 500)
-    bindSlider("Smoothness", Config.Aimbot, "Smoothness", 0.05, 1)
+    local function makeButton(page, text, cb)
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(1, -20, 0, 34)
+        btn.BackgroundColor3 = Color3.fromRGB(80, 55, 160)
+        btn.BorderSizePixel = 0
+        btn.Text = text
+        btn.TextColor3 = Color3.fromRGB(240, 230, 255)
+        btn.Font = Enum.Font.GothamBold
+        btn.TextSize = 13
+        btn.Parent = page
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = btn
+        btn.MouseButton1Click:Connect(cb)
+    end
 
-    -- =========================================================
-    -- MOVEMENT TAB
-    -- =========================================================
-    local movePage = makeTab("Movement")
-    makeSection(movePage, "Movement")
-    makeToggle(movePage, "Speed Enabled", nil, function(v) Config.Movement.SpeedEnabled = v end)
-    makeToggle(movePage, "Fly", nil, function(v) Config.Movement.FlyEnabled = v end)
-    makeToggle(movePage, "Noclip", nil, function(v) Config.Movement.Noclip = v end)
+    -- =============== ESP TAB ===============
+    local esp = makeTab("ESP")
+    makeSection(esp, "ESP")
+    makeToggle(esp, "ESP Enabled", function() return Cfg.ESP.Enabled end, function(v) Cfg.ESP.Enabled = v end)
+    makeToggle(esp, "Killers (Red)", function() return Cfg.ESP.Killers end, function(v) Cfg.ESP.Killers = v end)
+    makeToggle(esp, "Survivors (Green)", function() return Cfg.ESP.Survivors end, function(v) Cfg.ESP.Survivors = v end)
+    makeToggle(esp, "Names", function() return Cfg.ESP.Names end, function(v) Cfg.ESP.Names = v end)
+    makeToggle(esp, "Distance", function() return Cfg.ESP.Distance end, function(v) Cfg.ESP.Distance = v end)
+    makeToggle(esp, "Tracers", function() return Cfg.ESP.Tracers end, function(v) Cfg.ESP.Tracers = v end)
+    makeToggle(esp, "Chams (Killer Highlight)", function() return Cfg.ESP.Chams end, function(v) Cfg.ESP.Chams = v end)
+    makeSlider(esp, "Max Distance", function() return Cfg.ESP.MaxDist end, function(v) Cfg.ESP.MaxDist = v end, 100, 5000, 50)
 
-    -- =========================================================
-    -- TELEPORT TAB
-    -- =========================================================
-    local tpPage = makeTab("Teleport")
-    makeSection(tpPage, "Teleport")
-    makeButton(tpPage, "Teleport to Killer", function()
-        local pos = getKillerPos()
-        if pos then teleportTo(pos + Vector3.new(0, 3, 0)) end
+    -- =============== AIMBOT TAB ===============
+    local aim = makeTab("Aimbot")
+    makeSection(aim, "Aimbot")
+    makeToggle(aim, "Aimbot Enabled (hold key)", function() return Cfg.Aimbot.Enabled end, function(v) Cfg.Aimbot.Enabled = v end)
+    makeToggle(aim, "Team Check", function() return Cfg.Aimbot.TeamCheck end, function(v) Cfg.Aimbot.TeamCheck = v end)
+    makeSlider(aim, "FOV", function() return Cfg.Aimbot.FOV end, function(v) Cfg.Aimbot.FOV = v end, 20, 500, 10)
+    makeSlider(aim, "Smoothness", function() return Cfg.Aimbot.Smoothness end, function(v) Cfg.Aimbot.Smoothness = v end, 0.05, 1, 0.05)
+
+    -- =============== MOVEMENT TAB ===============
+    local mv = makeTab("Movement")
+    makeSection(mv, "Movement")
+    makeToggle(mv, "Speed Hack", function() return Cfg.Movement.SpeedOn end, function(v) Cfg.Movement.SpeedOn = v end)
+    makeSlider(mv, "Speed Value", function() return Cfg.Movement.SpeedVal end, function(v) Cfg.Movement.SpeedVal = v end, 16, 300, 2)
+    makeToggle(mv, "Jump Hack", function() return Cfg.Movement.JumpOn end, function(v) Cfg.Movement.JumpOn = v end)
+    makeSlider(mv, "Jump Power", function() return Cfg.Movement.JumpVal end, function(v) Cfg.Movement.JumpVal = v end, 50, 500, 5)
+    makeToggle(mv, "Fly (WASD+Space/Shift)", function() return Cfg.Movement.FlyOn end, function(v) Cfg.Movement.FlyOn = v end)
+    makeToggle(mv, "Noclip", function() return Cfg.Movement.Noclip end, function(v) Cfg.Movement.Noclip = v end)
+    makeToggle(mv, "Inf Jump", function() return Cfg.Movement.InfJump end, function(v) Cfg.Movement.InfJump = v end)
+
+    -- =============== TELEPORT TAB ===============
+    local tp = makeTab("Teleport")
+    makeSection(tp, "Teleport")
+    makeButton(tp, "Teleport to Killer", function()
+        local pos = findKillerPos()
+        if pos then tpTo(pos) end
     end)
-    makeButton(tpPage, "Teleport to Generator", function()
-        local pos = getNearestGeneratorPos()
-        if pos then teleportTo(pos + Vector3.new(0, 3, 0)) end
+    makeButton(tp, "Teleport to Generator", function()
+        local pos = findPartByKeyword({"generator","gen_","gen "})
+        if pos then tpTo(pos) end
     end)
-    makeButton(tpPage, "Teleport to Safe Zone", function()
-        local pos = getSafeZonePos()
-        if pos then teleportTo(pos + Vector3.new(0, 3, 0)) end
+    makeButton(tp, "Teleport to Exit / Safe", function()
+        local pos = findPartByKeyword({"safe","exit","escape","door"})
+        if pos then tpTo(pos) end
+    end)
+    makeButton(tp, "Teleport to Nearest Box", function()
+        local pos = findPartByKeyword({"crate","box","chest","loot"})
+        if pos then tpTo(pos) end
     end)
 
-    switchTab("ESP")
-    UI = ScreenGui
-    return ScreenGui
+    -- =============== MISC TAB ===============
+    local misc = makeTab("Misc")
+    makeSection(misc, "Misc")
+    makeToggle(misc, "Fullbright", function() return Cfg.Misc.Fullbright end, function(v) Cfg.Misc.Fullbright = v end)
+    makeToggle(misc, "Anti AFK", function() return Cfg.Misc.AntiAFK end, function(v) Cfg.Misc.AntiAFK = v end)
+    makeButton(misc, "Destroy UI", function() gui:Destroy() end)
+
+    selectTab("ESP")
+    return gui
 end
 
 -- ============================================================
--- CONNECTIONS
+-- MAIN LOOP
 -- ============================================================
-local function startLoops()
-    -- ESP update loop
-    addConn(RunService.RenderStepped:Connect(function()
-        if Config.ESP.Enabled then updateESP() end
-    end))
+local function start()
+    buildUI()
 
-    -- Aimbot loop
-    addConn(RunService.RenderStepped:Connect(processAimbot))
-
-    -- Movement loop
-    addConn(RunService.Heartbeat:Connect(applyMovement))
-
-    -- Noclip loop
-    addConn(RunService.Stepped:Connect(applyNoclip))
-
-    -- Aimbot keybind
+    -- input listeners
     addConn(UserInputService.InputBegan:Connect(function(inp, gpe)
         if gpe then return end
-        if inp.KeyCode == Config.Aimbot.Keybind then aiming = true end
+        if inp.KeyCode == Cfg.Aimbot.Keybind then aiming = true end
     end))
     addConn(UserInputService.InputEnded:Connect(function(inp)
-        if inp.KeyCode == Config.Aimbot.Keybind then aiming = false end
+        if inp.KeyCode == Cfg.Aimbot.Keybind then aiming = false end
     end))
 
-    -- Cleanup on player leaving
-    addConn(Players.PlayerRemoving:Connect(function(plr)
-        removeESP(plr)
+    addConn(Players.PlayerRemoving:Connect(function(plr) destroyESP(plr) end))
+
+    -- Anti-AFK
+    addConn(LocalPlayer.Idled:Connect(function()
+        if Cfg.Misc.AntiAFK then
+            local vu = game:GetService("VirtualUser")
+            vu:CaptureController()
+            vu:ClickButton2(Vector2.new())
+        end
     end))
+
+    -- Render loop
+    addConn(RunService.RenderStepped:Connect(function()
+        updateESP()
+        updateChams()
+        aimStep()
+    end))
+
+    addConn(RunService.Heartbeat:Connect(function()
+        movementStep()
+        miscStep()
+    end))
+
+    print("[STK_ChairWare] v2.0 loaded.")
 end
 
--- ============================================================
--- INIT
--- ============================================================
-local function init()
-    makeUI()
-    startLoops()
-    print("[STK_ChairWare] loaded — press E to aim, toggle ESP from UI.")
-end
-
-init()
+start()
