@@ -1,0 +1,312 @@
+-- language: Lua (Luau), file: sik_knife_dupe.lua, target: Roblox "Survive the Killer", executor: Delta
+-- behavior: local backpack clone + auto remote-probe for server-side knife duplication; UI toggle
+
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CoreGui           = game:GetService("CoreGui")
+local RunService        = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+
+local CONFIG = {
+    CountPerRun      = 12,        -- clones per button press / per auto tick
+    AutoTickSeconds  = 4,         -- auto-dup interval
+    EquipAfterDup    = true,      -- re-equip first knife after dup
+    AutoProbeRemotes = true,      -- fire candidate inventory remotes until one sticks
+    KnifeNameHints   = {
+        "Knife","Machete","Sword","Blade","Dagger","Cleaver","Slasher",
+        "Fang","Ripsaw","Dual","Scythe","Axe","Saw","Sickle","Shiv"
+    },
+    MaxProbeFires    = 40,        -- safety cap on remote fire attempts
+}
+
+----------------------------------------------------------------------
+-- state
+----------------------------------------------------------------------
+local State = {
+    AutoOn        = false,
+    KnownRemote   = getgenv() and getgenv().SIK_DupRemote or nil,
+    ProbeFired    = 0,
+}
+
+local function backpack()
+    return LocalPlayer:FindFirstChildOfClass("Backpack")
+end
+
+local function character()
+    return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+end
+
+local function humanoid()
+    local c = character()
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+----------------------------------------------------------------------
+-- tool discovery
+----------------------------------------------------------------------
+local function nameIsKnife(name)
+    local lower = name:lower()
+    for _, hint in ipairs(CONFIG.KnifeNameHints) do
+        if lower:find(hint:lower(), 1, true) then return true end
+    end
+    return false
+end
+
+-- every Tool currently in backpack or equipped on character
+local function collectKnives()
+    local out = {}
+    local bp = backpack()
+    if bp then
+        for _, child in ipairs(bp:GetChildren()) do
+            if child:IsA("Tool") and (nameIsKnife(child.Name) or child:FindFirstChild("Handle")) then
+                table.insert(out, child)
+            end
+        end
+    end
+    local c = character()
+    if c then
+        for _, child in ipairs(c:GetChildren()) do
+            if child:IsA("Tool") and child:FindFirstChild("Handle") and not table.find(out, child) then
+                table.insert(out, child)
+            end
+        end
+    end
+    return out
+end
+
+----------------------------------------------------------------------
+-- 1) local clone dup (client-side copies; visible in your backpack)
+----------------------------------------------------------------------
+local function cloneLocal(sourceTool, amount)
+    local bp = backpack()
+    if not bp then return 0 end
+    local made = 0
+    for i = 1, amount do
+        local ok, clone = pcall(function()
+            local c = sourceTool:Clone()
+            c.Name = sourceTool.Name .. "_DUP" .. i
+            c.Parent = bp
+            return c
+        end)
+        if ok and clone then made += 1 end
+    end
+    return made
+end
+
+----------------------------------------------------------------------
+-- 2) remote enumeration: every RemoteEvent / RemoteFunction in storage
+----------------------------------------------------------------------
+local REMOTE_CACHE = nil
+
+local function candidateRemotes()
+    if REMOTE_CACHE then return REMOTE_CACHE end
+    REMOTE_CACHE = {}
+    local keywords = {
+        "knife","item","inventory","give","add","equip","drop","unequip",
+        "unlock","spawn","grant","tool","weapon","backpack","trade"
+    }
+    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+            local n = obj.Name:lower()
+            for _, k in ipairs(keywords) do
+                if n:find(k, 1, true) then
+                    table.insert(REMOTE_CACHE, obj)
+                    break
+                end
+            end
+        end
+    end
+    return REMOTE_CACHE
+end
+
+-- fingerprint backpack tool count before/after a fire; a bump = working remote
+local function backpackFingerprint()
+    local bp = backpack()
+    if not bp then return "" end
+    local parts = {}
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") then table.insert(parts, t.Name) end
+    end
+    table.sort(parts)
+    return table.concat(parts, "|")
+end
+
+local function fireRemote(remote, tool)
+    local payloads = {
+        function() remote:FireServer(tool) end,
+        function() remote:FireServer(tool.Name) end,
+        function() remote:FireServer(tool.Name, CONFIG.CountPerRun) end,
+        function() remote:FireServer({ tool.Name }) end,
+        function() remote:FireServer(tool.Name, "knife") end,
+    }
+    for _, build in ipairs(payloads) do
+        if State.ProbeFired >= CONFIG.MaxProbeFires then return end
+        State.ProbeFired += 1
+        pcall(build)
+        task.wait(0.15)
+    end
+end
+
+-- returns working remote or nil; saves to getgenv() on hit
+local function probeForRemote(tool)
+    if State.KnownRemote then return State.KnownRemote end
+    local before = backpackFingerprint()
+    for _, remote in ipairs(candidateRemotes()) do
+        if State.ProbeFired >= CONFIG.MaxProbeFires then break end
+        fireRemote(remote, tool)
+        task.wait(0.2)
+        local after = backpackFingerprint()
+        if after ~= before and #after > #before then
+            State.KnownRemote = remote
+            if getgenv() then getgenv().SIK_DupRemote = remote end
+            print("[SIK-DUP] working remote locked:", remote:GetFullName())
+            return remote
+        end
+        before = after
+    end
+    return nil
+end
+
+----------------------------------------------------------------------
+-- 3) server-side dup through the validated remote (or repeat fires once known)
+----------------------------------------------------------------------
+local function duplicateServer(tool)
+    local remote = State.KnownRemote or probeForRemote(tool)
+    if not remote then return false end
+    for i = 1, CONFIG.CountPerRun do
+        pcall(function() remote:FireServer(tool.Name) end)
+        task.wait(0.1)
+    end
+    return true
+end
+
+----------------------------------------------------------------------
+-- 4) equip helper
+----------------------------------------------------------------------
+local function equipFirst()
+    if not CONFIG.EquipAfterDup then return end
+    local hum = humanoid()
+    local bp = backpack()
+    if not hum or not bp then return end
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") then
+            hum:EquipTool(t)
+            break
+        end
+    end
+end
+
+----------------------------------------------------------------------
+-- 5) master run: local clones + remote probe
+----------------------------------------------------------------------
+local function runDuplication()
+    local knives = collectKnives()
+    if #knives == 0 then
+        print("[SIK-DUP] no knife in backpack/character — equip a knife first")
+        return 0
+    end
+    local total = 0
+    for _, knife in ipairs(knives) do
+        total += cloneLocal(knife, CONFIG.CountPerRun)
+        if CONFIG.AutoProbeRemotes then
+            pcall(duplicateServer, knife)
+        end
+    end
+    equipFirst()
+    print(("[SIK-DUP] run complete — %d local clones; remote %s"):format(
+        total, State.KnownRemote and State.KnownRemote:GetFullName() or "not found (use local mode)"))
+    return total
+end
+
+----------------------------------------------------------------------
+-- 6) minimal UI (Delta mobile-friendly, CoreGui/gethui)
+----------------------------------------------------------------------
+local function buildUI()
+    local parent = (gethui and gethui()) or CoreGui
+    local screen = Instance.new("ScreenGui")
+    screen.Name = "SIK_DupUI"
+    screen.ResetOnSpawn = false
+    screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    pcall(function() screen.Parent = parent end)
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.fromOffset(190, 118)
+    frame.Position = UDim2.fromOffset(12, 12)
+    frame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+    frame.BackgroundTransparency = 0.15
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+    frame.Parent = screen
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 22)
+    title.BackgroundTransparency = 1
+    title.Text = "Survive the Killer — Dup"
+    title.TextColor3 = Color3.fromRGB(220, 224, 230)
+    title.TextSize = 12
+    title.Font = Enum.Font.GothamMedium
+    title.Parent = frame
+
+    local btnDup = Instance.new("TextButton")
+    btnDup.Size = UDim2.new(1, -16, 0, 30)
+    btnDup.Position = UDim2.fromOffset(8, 28)
+    btnDup.BackgroundColor3 = Color3.fromRGB(52, 96, 220)
+    btnDup.Text = "Duplicate Knives x" .. CONFIG.CountPerRun
+    btnDup.TextColor3 = Color3.new(1, 1, 1)
+    btnDup.TextSize = 13
+    btnDup.Font = Enum.Font.GothamMedium
+    Instance.new("UICorner", btnDup).CornerRadius = UDim.new(0, 6)
+    btnDup.Parent = frame
+
+    local btnAuto = Instance.new("TextButton")
+    btnAuto.Size = UDim2.new(1, -16, 0, 30)
+    btnAuto.Position = UDim2.fromOffset(8, 64)
+    btnAuto.BackgroundColor3 = Color3.fromRGB(48, 52, 60)
+    btnAuto.Text = "Auto Dup: OFF"
+    btnAuto.TextColor3 = Color3.new(1, 1, 1)
+    btnAuto.TextSize = 13
+    btnAuto.Font = Enum.Font.GothamMedium
+    Instance.new("UICorner", btnAuto).CornerRadius = UDim.new(0, 6)
+    btnAuto.Parent = frame
+
+    local btnClear = Instance.new("TextButton")
+    btnClear.Size = UDim2.new(1, -16, 0, 18)
+    btnClear.Position = UDim2.fromOffset(8, 98)
+    btnClear.BackgroundTransparency = 1
+    btnClear.Text = "remove _DUP clones"
+    btnClear.TextColor3 = Color3.fromRGB(150, 156, 166)
+    btnClear.TextSize = 11
+    btnAuto.Font = Enum.Font.Gotham
+    btnClear.Parent = frame
+
+    btnDup.MouseButton1Click:Connect(function()
+        task.spawn(runDuplication)
+    end)
+
+    btnAuto.MouseButton1Click:Connect(function()
+        State.AutoOn = not State.AutoOn
+        btnAuto.Text = "Auto Dup: " .. (State.AutoOn and "ON" or "OFF")
+        btnAuto.BackgroundColor3 = State.AutoOn and Color3.fromRGB(38, 130, 72) or Color3.fromRGB(48, 52, 60)
+    end)
+
+    btnClear.MouseButton1Click:Connect(function()
+        local bp = backpack()
+        if not bp then return end
+        for _, t in ipairs(bp:GetChildren()) do
+            if t:IsA("Tool") and t.Name:find("_DUP") then t:Destroy() end
+        end
+    end)
+
+    -- auto loop
+    task.spawn(function()
+        while screen.Parent do
+            if State.AutoOn then
+                pcall(runDuplication)
+            end
+            task.wait(CONFIG.AutoTickSeconds)
+        end
+    end)
+end
+
+pcall(buildUI)
+print("[SIK-DUP] loaded — equip a knife, press Duplicate; watch console for 'working remote locked'")
