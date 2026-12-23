@@ -1,0 +1,490 @@
+-- language: Lua (Roblox Luau), file: delta_chop_egg.lua
+-- target: chopping / tree-growth simulator Roblox dengan pohon, item event coklat, dan telur bertumbuh
+-- cara pakai: jalankan di executor, toggle fitur lewat GUI; nama remote di-scan otomatis, ubah Config bila game memakai nama khusus
+
+local Players            = game:GetService("Players")
+local ReplicatedStorage  = game:GetService("ReplicatedStorage")
+local Workspace          = game:GetService("Workspace")
+local StarterGui         = game:GetService("StarterGui")
+local RunService         = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ============================================================
+-- CONFIG
+-- ============================================================
+local Config = {
+    AutoChop        = true,
+    AutoChocolate   = true,
+    AutoEgg         = true,
+    AutoSell        = false,
+    SellOnFull      = true,
+
+    AntiAFK         = true,
+    GuiVisible      = true,
+
+    ChopInterval       = 0.22,   -- jeda antar ayunan
+    ChopMaxDistance    = 90,     -- jarak maksimum pohon dari karakter
+    ChocolateRefresh   = 0.45,   -- scan item coklat
+    ChocolateMaxRadius = 120,
+    EggRefresh         = 1.0,
+    CollectWait        = 0.35,   -- jeda teleport ke item sebelum collect
+
+    TreeKeywords     = {"tree", "wood", "log", "trunk", "stump", "pohon"},
+    ChocolateKeywords = {"chocolate", "coklat", "cokelat", "choco", "candy", "cookie", "sweet"},
+    EggKeywords      = {"egg", "petegg", "growth", "telur"},
+    AxeKeywords       = {"axe", "kapak", "chop", "saw"},
+    GrowthKeywords    = {"growth", "progress", "xp", "grown", "umur"},
+}
+
+-- ============================================================
+-- STATE + HELPERS
+-- ============================================================
+local Remotes = { Chop = nil, Collect = nil, Sell = nil, Egg = nil }
+local CurrentCharacter, CurrentRoot, CurrentHumanoid
+
+local function Notify(title, text)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", { Title = title, Text = text, Duration = 3 })
+    end)
+end
+
+local function RefreshCharacter()
+    CurrentCharacter  = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    CurrentRoot       = CurrentCharacter:WaitForChild("HumanoidRootPart", 10)
+    CurrentHumanoid   = CurrentCharacter:WaitForChild("Humanoid", 10)
+end
+RefreshCharacter()
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    RefreshCharacter()
+end)
+
+local function Matches(name, list)
+    local n = tostring(name):lower()
+    for _, key in ipairs(list) do
+        if n:find(key:lower(), 1, true) then return true end
+    end
+    return false
+end
+
+local function BasePartOf(instance)
+    if instance:IsA("BasePart") then return instance end
+    if instance.PrimaryPart then return instance.PrimaryPart end
+    return instance:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function DistanceTo(part)
+    if not (CurrentRoot and part) then return math.huge end
+    return (CurrentRoot.Position - part.Position).Magnitude
+end
+
+local function MoveNear(part, offsetY)
+    if not (CurrentRoot and part) then return end
+    offsetY = offsetY or 3
+    pcall(function()
+        CurrentRoot.CFrame = CFrame.new(part.Position + Vector3.new(0, offsetY, 0))
+    end)
+end
+
+-- ============================================================
+-- REMOTE RESOLVER — cari remote berdasarkan kata kunci, fallback aman
+-- ============================================================
+local function ScanRemotes()
+    local roots = { ReplicatedStorage, LocalPlayer:FindFirstChild("PlayerGui") }
+    for _, root in ipairs(roots) do
+        if not root then continue end
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                local n = d.Name:lower()
+                if (n:find("chop") or n:find("hit") or n:find("swing") or n:find("kapak")) and not Remotes.Chop then
+                    Remotes.Chop = d
+                elseif (n:find("collect") or n:find("chocolate") or n:find("coklat")
+                        or n:find("candy") or n:find("grab") or n:find("pickup")) and not Remotes.Collect then
+                    Remotes.Collect = d
+                elseif (n:find("sell") or n:find("trade") or n:find("jual")) and not Remotes.Sell then
+                    Remotes.Sell = d
+                elseif (n:find("hatch") or n:find("egg") or n:find("grow") or n:find("telur")) and not Remotes.Egg then
+                    Remotes.Egg = d
+                end
+            end
+        end
+    end
+end
+ScanRemotes()
+task.spawn(function()
+    while task.wait(5) do ScanRemotes() end
+end)
+
+local function FireRemote(remote, ...)
+    if not remote then return end
+    pcall(function()
+        if remote:IsA("RemoteEvent") then
+            remote:FireServer(...)
+        else
+            remote:InvokeServer(...)
+        end
+    end)
+end
+
+-- ============================================================
+-- AXE EQUIP
+-- ============================================================
+local function EquipAxe()
+    if not CurrentCharacter then return nil end
+    for _, t in ipairs(CurrentCharacter:GetChildren()) do
+        if t:IsA("Tool") and Matches(t.Name, Config.AxeKeywords) then return t end
+    end
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if backpack then
+        for _, t in ipairs(backpack:GetChildren()) do
+            if t:IsA("Tool") and Matches(t.Name, Config.AxeKeywords) then
+                pcall(function() t.Parent = CurrentCharacter end)
+                task.wait(0.15)
+                return t
+            end
+        end
+    end
+    return nil
+end
+
+-- ============================================================
+-- AUTO CHOP
+-- ============================================================
+local function FindTrees()
+    local trees = {}
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if (d:IsA("Model") or d:IsA("BasePart")) and Matches(d.Name, Config.TreeKeywords) then
+            local part = BasePartOf(d)
+            if part and not part.Anchored == false then
+                local dist = DistanceTo(part)
+                if dist <= Config.ChopMaxDistance then
+                    table.insert(trees, { Inst = d, Part = part, Dist = dist })
+                end
+            end
+        end
+    end
+    table.sort(trees, function(a, b) return a.Dist < b.Dist end)
+    return trees
+end
+
+local function FireClickDetector(container)
+    local cd = container:FindFirstChildOfClass("ClickDetector")
+            or container:FindFirstChildWhichIsA("ClickDetector", true)
+    if cd and typeof(fireclickdetector) == "function" then
+        pcall(fireclickdetector, cd)
+        return true
+    end
+    return false
+end
+
+local function FireProximityPrompt(container)
+    local pp = container:FindFirstChildOfClass("ProximityPrompt")
+            or container:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if pp and typeof(fireproximityprompt) == "function" then
+        pcall(fireproximityprompt, pp)
+        return true
+    end
+    return false
+end
+
+local function ChopOne(tree)
+    if Remotes.Chop then
+        FireRemote(Remotes.Chop, tree.Part, tree.Inst)
+        return
+    end
+    local axe = EquipAxe()
+    if axe then pcall(function() axe:Activate() end) end
+    if not FireClickDetector(tree.Inst) then FireProximityPrompt(tree.Inst) end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(Config.ChopInterval)
+        if not Config.AutoChop then continue end
+        if not (CurrentRoot and CurrentHumanoid and CurrentHumanoid.Health > 0) then continue end
+
+        local trees = FindTrees()
+        if #trees == 0 then continue end
+
+        local target = trees[1]
+        if target.Dist > 6 then
+            MoveNear(target.Part, 4)
+            task.wait(0.15)
+        end
+        ChopOne(target)
+    end
+end)
+
+-- ============================================================
+-- AUTO CHOCOLATE EVENT
+-- ============================================================
+local function ScanChocolates()
+    local items = {}
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if Matches(d.Name, Config.ChocolateKeywords) then
+            local part = BasePartOf(d)
+            if part then
+                local dist = DistanceTo(part)
+                if dist <= Config.ChocolateMaxRadius then
+                    table.insert(items, { Inst = d, Part = part, Dist = dist })
+                end
+            end
+        end
+    end
+    table.sort(items, function(a, b) return a.Dist < b.Dist end)
+    return items
+end
+
+local function CollectItem(item)
+    MoveNear(item.Part, 2.5)
+    task.wait(Config.CollectWait)
+
+    if Remotes.Collect then
+        FireRemote(Remotes.Collect, item.Part, item.Inst)
+    end
+    if not FireProximityPrompt(item.Inst) then FireClickDetector(item.Inst) end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(Config.ChocolateRefresh)
+        if not Config.AutoChocolate then continue end
+        if not CurrentRoot then continue end
+
+        local items = ScanChocolates()
+        local processed = 0
+        for _, item in ipairs(items) do
+            if processed >= Config.MaxChocolatePerScan or processed >= #items then break end
+            if item.Part and item.Part.Parent then
+                CollectItem(item)
+                processed += 1
+            end
+        end
+    end
+end)
+
+Config.MaxChocolatePerScan = 12
+
+-- ============================================================
+-- AUTO EGG GROW / HATCH
+-- ============================================================
+local function FindEgg()
+    local pools = {}
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if backpack then table.insert(pools, backpack) end
+    if CurrentCharacter then table.insert(pools, CurrentCharacter) end
+    local eggsFolder = Workspace:FindFirstChild("Eggs") or ReplicatedStorage:FindFirstChild("Eggs")
+    if eggsFolder then table.insert(pools, eggsFolder) end
+
+    for _, pool in ipairs(pools) do
+        for _, inst in ipairs(pool:GetChildren()) do
+            if Matches(inst.Name, Config.EggKeywords) then return inst end
+        end
+    end
+    return nil
+end
+
+local function GetGrowth(egg)
+    -- 1) attribute
+    for _, attr in ipairs(egg:GetAttributes and {} or {}) do end
+    for name, value in pairs(egg:GetAttributes()) do
+        if Matches(name, Config.GrowthKeywords) then return tonumber(value), name end
+    end
+    -- 2) value object di dalam egg
+    local val = egg:FindFirstChildWhichIsA("IntValue", true)
+             or egg:FindFirstChildWhichIsA("NumberValue", true)
+    if val and Matches(val.Name, Config.GrowthKeywords) then
+        return tonumber(val.Value), val.Name
+    end
+    return nil, nil
+end
+
+local function HatchEgg(egg)
+    if Remotes.Egg then
+        FireRemote(Remotes.Egg, egg)
+        return true
+    end
+    if FireProximityPrompt(egg) or FireClickDetector(egg) then return true end
+
+    -- fallback: tombol GUI "Hatch" / "Tetaskan"
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        for _, btn in ipairs(pg:GetDescendants()) do
+            if btn:IsA("TextButton") and (btn.Text:lower():find("hatch") or btn.Text:lower():find("telur")
+                or btn.Text:lower():find("tetas")) then
+                pcall(function() btn:Activate() end)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+task.spawn(function()
+    while true do
+        task.wait(Config.EggRefresh)
+        if not Config.AutoEgg then continue end
+
+        local egg = FindEgg()
+        if not egg then continue end
+
+        local growth, growthName = GetGrowth(egg)
+        if growth == nil then
+            -- telur mungkin perlu dibawa ke area tumbuh / didekat pohon
+            local trees = FindTrees()
+            if trees[1] then MoveNear(trees[1].Part, 3) end
+            continue
+        end
+
+        -- cari kapasitas maksimum (MaxGrowth / Need / Goal)
+        local maxGrowth
+        for _, d in ipairs(egg:GetDescendants()) do
+            if (d:IsA("IntValue") or d:IsA("NumberValue"))
+               and (d.Name:lower():find("max") or d.Name:lower():find("need")
+                    or d.Name:lower():find("goal") or d.Name:lower():find("target")) then
+                maxGrowth = tonumber(d.Value)
+            end
+        end
+        local attributes = egg:GetAttributes()
+        for name, value in pairs(attributes) do
+            if (name:lower():find("max") or name:lower():find("need")) then
+                maxGrowth = tonumber(value) or maxGrowth
+            end
+        end
+
+        if maxGrowth and growth >= maxGrowth then
+            if HatchEgg(egg) then
+                Notify("Delta", "Telur ditetaskan — growth " .. growthName .. " " .. growth .. "/" .. maxGrowth)
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- AUTO SELL KAYU
+-- ============================================================
+local function GetWoodCount()
+    local stats = LocalPlayer:FindFirstChild("leaderstats")
+    if stats then
+        for _, v in ipairs(stats:GetChildren()) do
+            if v:IsA("IntValue") or v:IsA("NumberValue") then
+                if v.Name:lower():find("wood") or v.Name:lower():find("kayu") then
+                    return tonumber(v.Value) or 0, v
+                end
+            end
+        end
+    end
+    return 0, nil
+end
+
+task.spawn(function()
+    while true do
+        task.wait(3)
+        if not Config.AutoSell then continue end
+        local count, woodValue = GetWoodCount()
+        if count >= 50 or (Config.SellOnFull and woodValue and woodValue.Value >= 250) then
+            if Remotes.Sell then
+                FireRemote(Remotes.Sell)
+                Notify("Delta", "Jual kayu: " .. count)
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- ANTI-AFK
+-- ============================================================
+if Config.AntiAFK then
+    local ok, VirtualUser = pcall(function() return game:GetService("VirtualUser") end)
+    if ok then
+        LocalPlayer.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end)
+    end
+end
+
+-- ============================================================
+-- GUI TOGGLE
+-- ============================================================
+task.spawn(function()
+    local oldGui = LocalPlayer.PlayerGui:FindFirstChild("DeltaChopUI")
+    if oldGui then oldGui:Destroy() end
+
+    local screen = Instance.new("ScreenGui")
+    screen.Name = "DeltaChopUI"
+    screen.ResetOnSpawn = false
+    screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screen.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.fromOffset(190, 230)
+    frame.Position = UDim2.fromOffset(20, 200)
+    frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+    frame.BorderSizePixel = 0
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+    frame.Parent = screen
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 28)
+    title.BackgroundTransparency = 1
+    title.Text = "DELTA — CHOP / EGG / CHOC"
+    title.TextColor3 = Color3.fromRGB(150, 220, 255)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.Parent = frame
+
+    local rows = {
+        { "Auto Chop",        function() return Config.AutoChop end,  function(v) Config.AutoChop = v end },
+        { "Auto Coklat",      function() return Config.AutoChocolate end, function(v) Config.AutoChocolate = v end },
+        { "Auto Egg Grow",    function() return Config.AutoEgg end,   function(v) Config.AutoEgg = v end },
+        { "Auto Sell Kayu",   function() return Config.AutoSell end,  function(v) Config.AutoSell = v end },
+    }
+
+    local layout = Instance.new("UIListLayout", frame)
+    layout.Padding = UDim.new(0, 4)
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    layout.VerticalAlignment = Enum.VerticalAlignment.Top
+    layout.Position = UDim2.fromOffset(0, 34)
+
+    for _, row in ipairs(rows) do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.fromOffset(170, 30)
+        btn.AutoButtonColor = true
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 12
+        btn.BorderSizePixel = 0
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+        btn.Parent = frame
+
+        local function Render()
+            local on = row[2]()
+            btn.Text = (on and "[ON]  " or "[OFF] ") .. row[1]
+            btn.BackgroundColor3 = on and Color3.fromRGB(38, 120, 70) or Color3.fromRGB(58, 60, 70)
+            btn.TextColor3 = Color3.fromRGB(235, 235, 235)
+        end
+        Render()
+        btn.MouseButton1Click:Connect(function()
+            row[3](not row[2]())
+            Render()
+        end)
+    end
+
+    local drag = Instance.new("TextButton")
+    drag.Size = UDim2.new(1, 0, 0, 28)
+    drag.BackgroundTransparency = 1
+    drag.Text = "≮ drag ≯"
+    drag.TextColor3 = Color3.fromRGB(120, 120, 130)
+    drag.TextSize = 10
+    drag.Font = Enum.Font.Gotham
+    drag.Parent = frame
+    drag.MouseButton1Down:Connect(function()
+        local startPos = frame.Position
+        local startMouse = UserInputService and UserInputService:GetMouseLocation()
+    end)
+end)
+
+Notify("Delta", "Script dimuat — toggle lewat panel kiri layar")
