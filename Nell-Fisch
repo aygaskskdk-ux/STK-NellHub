@@ -1,7 +1,7 @@
--- NellStarboy v1.5.0 | Fisch | Delta Mobile | paste langsung (tanpa loadstring)
-print("[NellStarboy] v1.5.0 LOAD START")
+-- NellStarboy v2.0.0 | Fisch (WoozyNate) | Delta Mobile | paste langsung
+print("[NellStarboy] v2.0.0 LOAD START")
 
-local VERSION = "1.5.0"
+local VERSION = "2.0.0"
 local waitF = (task and task.wait) or wait
 local spawnF = (task and task.spawn) or spawn
 
@@ -12,14 +12,25 @@ local LP = Players.LocalPlayer
 
 local CFG = {
     AutoFish = true,
-    AutoSell = true,
-    ESP = true,
-    AntiAFK = true,
     PerfectCast = true,
-    FishDelay = 0.45,
-    SellDelay = 6,
+    AutoReel = true,
+    AutoSell = true,
+    AutoEnchant = true,
+    AutoAppraise = true,
+    AutoOpenCrate = false,
+    AutoTotem = false,
+    ESP_Fish = true,
+    ESP_Player = false,
+    SilentAim = false,
+    AntiAFK = true,
     WalkSpeed = 32,
     JumpPower = 80,
+    Fly = false,
+    Noclip = false,
+    InfOxygen = true,
+    FishDelay = 0.45,
+    SellDelay = 6,
+    EnchantItem = "Rod of the Depths",
     Debug = true,
 }
 
@@ -38,7 +49,7 @@ local function getGlobalFn(name)
     return nil
 end
 
--- resolve GUI parent: gethui -> CoreGui (probe) -> PlayerGui
+-- ───── GUI parent ─────
 local guiParent = nil
 do
     local g = getGlobalFn("gethui")
@@ -73,67 +84,120 @@ local function getPlayerGui()
     return ok and pg or nil
 end
 
-local function findFishContainer()
-    local ok, kids = pcall(function() return workspace:GetChildren() end)
-    if not ok then return nil end
-    for _, c in ipairs(kids) do
-        local n = c.Name:lower()
-        if n == "fish" or n == "fishes" or n == "fishmodel" or n == "fishworld" or n == "catchable" then
-            return c
-        end
-    end
-    return nil
-end
-
-local function findFishingBar()
-    local pg = getPlayerGui()
-    if not pg then return nil end
-    local ok, ds = pcall(function() return pg:GetDescendants() end)
-    if not ok then return nil end
-    for _, d in ipairs(ds) do
-        local n = d.Name:lower()
-        if d:IsA("GuiObject") and (n:find("fishingbar") or n:find("reelbar") or n == "powerbar") then
-            return d
-        end
-    end
-    return nil
-end
-
+-- ───── Remote resolver (Fisch) ─────
+local remoteCache = {}
 local function getRemotes()
+    if next(remoteCache) then return remoteCache end
     local out = {}
-    local function scan(p)
+    local function scan(p, depth)
+        if depth > 3 then return end
         local ok, kids = pcall(function() return p:GetChildren() end)
         if not ok then return end
         for _, c in ipairs(kids) do
             if c:IsA("RemoteEvent") or c:IsA("RemoteFunction") then
                 out[c.Name] = c
             elseif c:IsA("Folder") then
-                scan(c)
+                scan(c, depth + 1)
             end
         end
     end
-    pcall(scan, RS)
+    pcall(scan, RS, 0)
+    pcall(scan, workspace, 0)
+    remoteCache = out
     return out
 end
 
-local function fire(remote, ...)
+local function findRemote(keywords)
+    local r = getRemotes()
+    for name, obj in pairs(r) do
+        local low = name:lower()
+        for _, kw in ipairs(keywords) do
+            if low:find(kw) then return obj end
+        end
+    end
+    return nil
+end
+
+local function fire(remote, a, b, c)
     if not remote then return false end
-    local a = {...}
-    local n = select("#", ...)
     local ok, err = pcall(function()
         if remote:IsA("RemoteEvent") then
-            remote:FireServer(table.unpack(a, 1, n))
+            if c ~= nil then remote:FireServer(a, b, c)
+            elseif b ~= nil then remote:FireServer(a, b)
+            elseif a ~= nil then remote:FireServer(a)
+            else remote:FireServer() end
         elseif remote:IsA("RemoteFunction") then
-            remote:InvokeServer(table.unpack(a, 1, n))
+            if c ~= nil then remote:InvokeServer(a, b, c)
+            elseif b ~= nil then remote:InvokeServer(a, b)
+            elseif a ~= nil then remote:InvokeServer(a)
+            else remote:InvokeServer() end
         end
     end)
     if not ok then log("fire err:", remote.Name, err) end
     return ok
 end
 
-local function pick(r, names)
-    for _, n in ipairs(names) do
-        if r[n] then return r[n] end
+-- ───── Input simulation (fallback kalau remote beda) ─────
+local function simMouseClick()
+    local m1c = getGlobalFn("mouse1click")
+    if type(m1c) == "function" then pcall(m1c); return true end
+    pcall(function()
+        local vu = game:GetService("VirtualUser")
+        vu:ClickButton1(Vector2.new(0, 0))
+    end)
+    return false
+end
+
+local function simCastHold(seconds)
+    local m1p = getGlobalFn("mouse1press")
+    local m1r = getGlobalFn("mouse1release")
+    if type(m1p) == "function" and type(m1r) == "function" then
+        pcall(m1p)
+        waitF(seconds)
+        pcall(m1r)
+        return true
+    end
+    -- fallback: VirtualUser hold
+    pcall(function()
+        local vu = game:GetService("VirtualUser")
+        vu:Button1Down(Vector2.new(0, 0))
+        waitF(seconds)
+        vu:Button1Up(Vector2.new(0, 0))
+    end)
+    return true
+end
+
+-- ───── Fisch UI detection ─────
+local function findFishingUi()
+    local pg = getPlayerGui()
+    if not pg then return nil end
+    local ok, ds = pcall(function() return pg:GetDescendants() end)
+    if not ok then return nil end
+    for _, d in ipairs(ds) do
+        local n = d.Name:lower()
+        if d:IsA("GuiObject") then
+            if n:find("fishingminigame") or n:find("reelframe") or n:find("reelbar")
+               or n:find("fishingbar") or n == "bar" or n:find("meter")
+               or n:find("castbar") or n:find("minigame") then
+                if d.Visible then return d end
+            end
+        end
+    end
+    return nil
+end
+
+local function findRod()
+    local char = LP.Character
+    if char then
+        for _, c in ipairs(char:GetChildren()) do
+            if c:IsA("Tool") and c.Name:lower():find("rod") then return c end
+        end
+    end
+    local bp = LP:FindFirstChild("Backpack")
+    if bp then
+        for _, c in ipairs(bp:GetChildren()) do
+            if c:IsA("Tool") and c.Name:lower():find("rod") then return c end
+        end
     end
     return nil
 end
@@ -141,27 +205,54 @@ end
 -- ───── AutoFish ─────
 local autoFishRunning = false
 
-local function autoFishStep()
-    local r = getRemotes()
-    local cast = pick(r, {"Cast","CastRod","CastFish","StartCast","FireCast","CastLine","FishCast"})
-    if cast then
-        fire(cast, CFG.PerfectCast and 0.98 or 0.85)
-        local t = 0
-        while autoFishRunning and not findFishingBar() and t < 12 do
-            waitF(0.1); t = t + 0.1
-        end
-        local reel = pick(r, {"Reel","ReelRod","StopReel","ReelFish","Catch"})
-        local tt = 0
-        while autoFishRunning and findFishingBar() and tt < 5 do
-            if reel then fire(reel) end
-            waitF(0.06); tt = tt + 0.06
-        end
-    else
-        local pg = getPlayerGui()
-        local btn = pg and pg:FindFirstChild("CastButton", true)
-        if btn and btn:IsA("TextButton") then pcall(function() btn:Activate() end) end
-        waitF(0.5)
+local function castOnce()
+    local r = findRemote({"cast"})
+    if r then
+        fire(r, CFG.PerfectCast and 1 or 0.85)
+        return "remote"
     end
+    -- fallback: input hold-release
+    simCastHold(CFG.PerfectCast and 0.95 or 0.7)
+    return "input"
+end
+
+local function reelOnce()
+    local r = findRemote({"reel"})
+    if r then fire(r); return true end
+    simMouseClick()
+    return true
+end
+
+local function autoFishStep()
+    local rod = findRod()
+    if rod and rod.Parent ~= LP.Character then
+        pcall(function()
+            local char = LP.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum then hum:EquipTool(rod) end
+        end)
+        waitF(0.4)
+    end
+
+    local method = castOnce()
+    log("cast via", method)
+
+    -- wait for bite: either minigame UI appears or ~2.5s
+    local waited = 0
+    while autoFishRunning and not findFishingUi() and waited < 12 do
+        waitF(0.1); waited = waited + 0.1
+    end
+
+    -- reel window
+    local reelTime = 0
+    while autoFishRunning and reelTime < 6 do
+        reelOnce()
+        waitF(0.07)
+        reelTime = reelTime + 0.07
+        if not findFishingUi() and reelTime > 1.5 then break end
+    end
+
+    waitF(CFG.FishDelay)
 end
 
 local function startAutoFish()
@@ -189,9 +280,10 @@ local function startAutoSell()
     spawnF(function()
         while autoSellRunning do
             pcall(function()
-                local r = getRemotes()
-                local s = pick(r, {"Sell","SellFish","SellAll","QuickSell"})
-                if s then fire(s, "All") end
+                local r = findRemote({"sell"})
+                if r then
+                    fire(r, "All")
+                end
             end)
             waitF(CFG.SellDelay)
         end
@@ -203,43 +295,132 @@ local function stopAutoSell()
     log("AutoSell off")
 end
 
+-- ───── AutoEnchant ─────
+local enchantRunning = false
+local function startEnchant()
+    if enchantRunning then return end
+    enchantRunning = true
+    spawnF(function()
+        while enchantRunning do
+            pcall(function()
+                local r = findRemote({"enchant"})
+                if r then fire(r, CFG.EnchantItem) end
+            end)
+            waitF(8)
+        end
+    end)
+    log("AutoEnchant on")
+end
+local function stopEnchant() enchantRunning = false end
+
+-- ───── AutoAppraise ─────
+local appraiseRunning = false
+local function startAppraise()
+    if appraiseRunning then return end
+    appraiseRunning = true
+    spawnF(function()
+        while appraiseRunning do
+            pcall(function()
+                local r = findRemote({"appraise"})
+                if r then fire(r) end
+            end)
+            waitF(8)
+        end
+    end)
+    log("AutoAppraise on")
+end
+local function stopAppraise() appraiseRunning = false end
+
+-- ───── AutoOpenCrate ─────
+local crateRunning = false
+local function startCrate()
+    if crateRunning then return end
+    crateRunning = true
+    spawnF(function()
+        while crateRunning do
+            pcall(function()
+                local r = findRemote({"open", "crate"})
+                if r then fire(r) end
+            end)
+            waitF(2)
+        end
+    end)
+end
+local function stopCrate() crateRunning = false end
+
+-- ───── AutoTotem ─────
+local totemRunning = false
+local function startTotem()
+    if totemRunning then return end
+    totemRunning = true
+    spawnF(function()
+        while totemRunning do
+            pcall(function()
+                local r = findRemote({"totem"})
+                if r then fire(r) end
+            end)
+            waitF(2)
+        end
+    end)
+end
+local function stopTotem() totemRunning = false end
+
 -- ───── ESP ─────
 local espRunning = false
-local espObjects = {}
-local function applyEsp(obj)
-    if espObjects[obj] then return end
+local espObjs = {}
+
+local function applyEsp(obj, color)
+    if espObjs[obj] then return end
     if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
     local ok, hl = pcall(function()
         local h = Instance.new("Highlight")
         h.Name = "NS_ESP"
         h.Adornee = obj
-        h.FillColor = Color3.fromRGB(0, 255, 180)
-        h.FillTransparency = 0.6
+        h.FillColor = color
+        h.FillTransparency = 0.55
         h.OutlineColor = Color3.fromRGB(255, 255, 255)
         h.OutlineTransparency = 0
         h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
         h.Parent = guiParent or getPlayerGui()
         return h
     end)
-    if ok and hl then espObjects[obj] = hl end
+    if ok and hl then espObjs[obj] = hl end
+end
+
+local function isFishLike(obj)
+    if not (obj:IsA("Model") or obj:IsA("BasePart")) then return false end
+    local n = obj.Name:lower()
+    for _, kw in ipairs({"fish","shark","whale","squid","jelly","eel","ray","crab","octopus","turtle","seahorse","clownfish","angler","koi","trout","salmon","tuna","marlin","puffer","goldfish","minnow","carp","catfish","sturgeon"}) do
+        if n:find(kw) then return true end
+    end
+    -- check parent chain
+    local p = obj.Parent
+    if p and p.Name:lower():find("fish") then return true end
+    return false
 end
 
 local function espTick()
-    local c = findFishContainer()
-    if not c then return end
     local seen = {}
-    local ok, kids = pcall(function() return c:GetChildren() end)
-    if not ok then return end
-    for _, o in ipairs(kids) do
-        if o:IsA("Model") or o:IsA("BasePart") then
-            seen[o] = true
-            applyEsp(o)
+    local function scanParent(parent)
+        if not parent then return end
+        local ok, kids = pcall(function() return parent:GetChildren() end)
+        if not ok then return end
+        for _, o in ipairs(kids) do
+            if CFG.ESP_Fish and isFishLike(o) then
+                seen[o] = true
+                applyEsp(o, Color3.fromRGB(0, 255, 180))
+            end
+            if CFG.ESP_Player and o:IsA("Model") and Players:GetPlayerFromCharacter(o) then
+                seen[o] = true
+                applyEsp(o, Color3.fromRGB(255, 80, 80))
+            end
         end
     end
-    for o, h in pairs(espObjects) do
+    scanParent(workspace)
+    for o, h in pairs(espObjs) do
         if not seen[o] then
             pcall(function() h:Destroy() end)
-            espObjects[o] = nil
+            espObjs[o] = nil
         end
     end
 end
@@ -258,13 +439,13 @@ end
 
 local function stopEsp()
     espRunning = false
-    for _, h in pairs(espObjects) do pcall(function() h:Destroy() end) end
-    espObjects = {}
-    log("ESP off")
+    for _, h in pairs(espObjs) do pcall(function() h:Destroy() end) end
+    espObjs = {}
 end
 
--- ───── Stats ─────
-local statsRunning = true
+-- ───── Stats / Movement ─────
+local moveRunning = true
+local flyBV = nil
 local function applyStats()
     local char = LP.Character
     if not char then return end
@@ -274,6 +455,37 @@ local function applyStats()
             hum.WalkSpeed = CFG.WalkSpeed
             hum.JumpPower = CFG.JumpPower
         end)
+        if CFG.InfOxygen then
+            pcall(function() hum:SetAttribute("Oxygen", 100) end)
+            pcall(function() hum:SetAttribute("Stamina", 100) end)
+        end
+    end
+end
+
+local function startFly()
+    if flyBV then return end
+    local char = LP.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    flyBV = Instance.new("BodyVelocity")
+    flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    flyBV.Velocity = Vector3.zero
+    flyBV.Name = "NS_Fly"
+    flyBV.Parent = hrp
+end
+
+local function stopFly()
+    if flyBV then pcall(function() flyBV:Destroy() end); flyBV = nil end
+end
+
+local function toggleNoclip()
+    local char = LP.Character
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then
+            pcall(function() p.CanCollide = not CFG.Noclip end)
+        end
     end
 end
 
@@ -281,12 +493,14 @@ local function startStats()
     LP.CharacterAdded:Connect(function()
         waitF(1)
         pcall(applyStats)
+        if CFG.Noclip then toggleNoclip() end
+        if CFG.Fly then startFly() end
     end)
     pcall(applyStats)
     spawnF(function()
-        while statsRunning do
+        while moveRunning do
             pcall(applyStats)
-            waitF(5)
+            waitF(3)
         end
     end)
     log("Stats on")
@@ -307,36 +521,80 @@ local function startAntiAfk()
             end)
         end
     end)
-    log("AntiAFK on")
 end
-local function stopAntiAfk()
-    antiAfkRunning = false
-    log("AntiAFK off")
+local function stopAntiAfk() antiAfkRunning = false end
+
+-- ───── Silent Aim ─────
+local silentRunning = false
+local function startSilent()
+    if silentRunning then return end
+    silentRunning = true
+    spawnF(function()
+        while silentRunning do
+            pcall(function()
+                local cam = workspace.CurrentCamera
+                local center = cam.ViewportSize / 2
+                local best, bd = nil, 999
+                for _, o in ipairs(workspace:GetChildren()) do
+                    if isFishLike(o) then
+                        local part = o:IsA("Model") and o.PrimaryPart or o
+                        if part then
+                            local sp, on = cam:WorldToViewportPoint(part.Position)
+                            if on then
+                                local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                                if d < 150 and d < bd then best, bd = part, d end
+                            end
+                        end
+                    end
+                end
+                if best then
+                    cam.CFrame = CFrame.new(cam.CFrame.Position, best.Position)
+                end
+            end)
+            waitF(0.05)
+        end
+    end)
 end
+local function stopSilent() silentRunning = false end
 
 -- ───── Teleport ─────
-local function teleportNearest()
-    local c = findFishContainer()
-    if not c then log("no fish container"); return end
+local function teleportToFish()
     local char = LP.Character
     if not char then return end
     local hrp = char:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
     local best, bd = nil, math.huge
-    local ok, kids = pcall(function() return c:GetChildren() end)
-    if not ok then return end
-    for _, f in ipairs(kids) do
-        if f:IsA("Model") and f.PrimaryPart then
-            local d = (f.PrimaryPart.Position - hrp.Position).Magnitude
-            if d < bd then best, bd = f, d end
+    for _, o in ipairs(workspace:GetChildren()) do
+        if isFishLike(o) then
+            local part = o:IsA("Model") and o.PrimaryPart or o
+            if part then
+                local d = (part.Position - hrp.Position).Magnitude
+                if d < bd then best, bd = part, d end
+            end
         end
     end
-    if best and best.PrimaryPart then
-        hrp.CFrame = CFrame.new(best.PrimaryPart.Position + Vector3.new(0, 5, 0))
-        log("teleported to", best.Name)
+    if best then
+        hrp.CFrame = CFrame.new(best.Position + Vector3.new(0, 5, 0))
+        log("teleported to fish")
     else
-        log("no fish found")
+        log("no fish found in workspace")
     end
+end
+
+local function teleportToPlayer(name)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and p.Name:lower():find(name:lower()) then
+            local char = p.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local myhrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+            if hrp and myhrp then
+                myhrp.CFrame = hrp.CFrame + Vector3.new(3, 0, 3)
+                log("teleported to", p.Name)
+                return
+            end
+        end
+    end
+    log("player not found:", name)
 end
 
 -- ───── Dump Info ─────
@@ -345,25 +603,29 @@ local function dumpInfo()
     for _, c in ipairs(workspace:GetChildren()) do
         log("WS:", c.Name, c.ClassName)
     end
-    local r = getRemotes()
-    for name, obj in pairs(r) do
-        log("R:", name, obj.ClassName)
+    for name, obj in pairs(getRemotes()) do
+        log("R:", name, obj.ClassName, obj:GetFullName())
     end
     local pg = getPlayerGui()
     if pg then
-        for _, d in ipairs(pg:GetDescendants()) do
-            local n = d.Name:lower()
-            if n:find("fish") or n:find("cast") or n:find("reel") or n:find("bar") then
-                log("PG:", d.Name, d.ClassName)
+        local ok, ds = pcall(function() return pg:GetDescendants() end)
+        if ok then
+            for _, d in ipairs(ds) do
+                local n = d.Name:lower()
+                if n:find("fish") or n:find("cast") or n:find("reel") or n:find("bar")
+                   or n:find("minigame") or n:find("meter") or n:find("bite") then
+                    log("PG:", d.Name, d.ClassName, d:GetFullName())
+                end
             end
         end
     end
+    log("Rod:", tostring(findRod() and findRod():GetFullName() or "none"))
     log("===== DUMP END =====")
 end
 
 -- ───── GUI ─────
 local function buildGui()
-    if not guiParent then log("no guiParent, skip GUI"); return end
+    if not guiParent then log("no guiParent"); return end
     local old = guiParent:FindFirstChild("NellStarboy_GUI")
     if old then pcall(function() old:Destroy() end) end
 
@@ -371,11 +633,11 @@ local function buildGui()
     screen.Name = "NellStarboy_GUI"
     screen.ResetOnSpawn = false
     local okp = pcall(function() screen.Parent = guiParent end)
-    if not okp then log("GUI parent failed"); screen:Destroy(); return end
+    if not okp then screen:Destroy(); return end
 
     local frame = Instance.new("Frame")
     frame.Name = "Main"
-    frame.Size = UDim2.new(0, 290, 0, 440)
+    frame.Size = UDim2.new(0, 300, 0, 500)
     frame.Position = UDim2.new(0, 16, 0, 56)
     frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
     frame.BorderSizePixel = 0
@@ -387,17 +649,17 @@ local function buildGui()
     corner.Parent = frame
 
     local title = Instance.new("TextLabel")
-    title.Text = "NellStarboy v" .. VERSION
+    title.Text = "NellStarboy v" .. VERSION .. " · Fisch"
     title.Size = UDim2.new(1, 0, 0, 34)
     title.BackgroundTransparency = 1
     title.Font = Enum.Font.GothamBold
-    title.TextSize = 15
+    title.TextSize = 14
     title.TextColor3 = Color3.fromRGB(0, 255, 180)
     title.Parent = frame
 
     local scroll = Instance.new("ScrollingFrame")
-    scroll.Size = UDim2.new(1, -16, 1, -92)
-    scroll.Position = UDim2.new(0, 8, 0, 42)
+    scroll.Size = UDim2.new(1, -16, 1, -80)
+    scroll.Position = UDim2.new(0, 8, 0, 40)
     scroll.BackgroundTransparency = 1
     scroll.BorderSizePixel = 0
     scroll.ScrollBarThickness = 4
@@ -406,13 +668,13 @@ local function buildGui()
     scroll.Parent = frame
 
     local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 6)
+    layout.Padding = UDim.new(0, 5)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = scroll
 
     local function makeBtn(text, active)
         local b = Instance.new("TextButton")
-        b.Size = UDim2.new(1, -8, 0, 32)
+        b.Size = UDim2.new(1, -8, 0, 30)
         b.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
         b.BorderSizePixel = 0
         b.Font = Enum.Font.Gotham
@@ -421,15 +683,13 @@ local function buildGui()
         b.TextColor3 = active and Color3.fromRGB(0, 255, 180) or Color3.fromRGB(180, 180, 180)
         b.Text = "  " .. text .. "  " .. (active and "[ON]" or "[OFF]")
         b.Parent = scroll
-        local bc = Instance.new("UICorner")
-        bc.CornerRadius = UDim.new(0, 4)
-        bc.Parent = b
+        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = b
         return b
     end
 
-    local function makeActionBtn(text, fn)
+    local function makeAction(text, fn)
         local b = Instance.new("TextButton")
-        b.Size = UDim2.new(1, -8, 0, 32)
+        b.Size = UDim2.new(1, -8, 0, 30)
         b.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
         b.BorderSizePixel = 0
         b.Font = Enum.Font.Gotham
@@ -438,9 +698,7 @@ local function buildGui()
         b.TextColor3 = Color3.fromRGB(120, 200, 255)
         b.Text = "  " .. text
         b.Parent = scroll
-        local bc = Instance.new("UICorner")
-        bc.CornerRadius = UDim.new(0, 4)
-        bc.Parent = b
+        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = b
         b.MouseButton1Click:Connect(function() pcall(fn) end)
         return b
     end
@@ -452,35 +710,62 @@ local function buildGui()
           set = function(v) CFG.PerfectCast = v end },
         { name = "Auto Sell", get = function() return CFG.AutoSell end,
           set = function(v) CFG.AutoSell = v; if v then startAutoSell() else stopAutoSell() end end },
-        { name = "ESP Fish", get = function() return CFG.ESP end,
-          set = function(v) CFG.ESP = v; if v then startEsp() else stopEsp() end end },
+        { name = "Auto Enchant", get = function() return CFG.AutoEnchant end,
+          set = function(v) CFG.AutoEnchant = v; if v then startEnchant() else stopEnchant() end end },
+        { name = "Auto Appraise", get = function() return CFG.AutoAppraise end,
+          set = function(v) CFG.AutoAppraise = v; if v then startAppraise() else stopAppraise() end end },
+        { name = "Auto Open Crate", get = function() return CFG.AutoOpenCrate end,
+          set = function(v) CFG.AutoOpenCrate = v; if v then startCrate() else stopCrate() end end },
+        { name = "Auto Totem", get = function() return CFG.AutoTotem end,
+          set = function(v) CFG.AutoTotem = v; if v then startTotem() else stopTotem() end end },
+        { name = "ESP Fish", get = function() return CFG.ESP_Fish end,
+          set = function(v) CFG.ESP_Fish = v; if v then startEsp() else stopEsp() end end },
+        { name = "ESP Player", get = function() return CFG.ESP_Player end,
+          set = function(v) CFG.ESP_Player = v end },
+        { name = "Silent Aim", get = function() return CFG.SilentAim end,
+          set = function(v) CFG.SilentAim = v; if v then startSilent() else stopSilent() end end },
         { name = "Anti AFK", get = function() return CFG.AntiAFK end,
           set = function(v) CFG.AntiAFK = v; if v then startAntiAfk() else stopAntiAfk() end end },
+        { name = "Fly", get = function() return CFG.Fly end,
+          set = function(v) CFG.Fly = v; if v then startFly() else stopFly() end end },
+        { name = "Noclip", get = function() return CFG.Noclip end,
+          set = function(v) CFG.Noclip = v; toggleNoclip() end end },
+        { name = "Inf Oxygen", get = function() return CFG.InfOxygen end,
+          set = function(v) CFG.InfOxygen = v end },
+        { name = "WalkSpeed +", get = function() return false end,
+          set = function() CFG.WalkSpeed = CFG.WalkSpeed + 8; applyStats() end, toggle = false },
+        { name = "WalkSpeed -", get = function() return false end,
+          set = function() CFG.WalkSpeed = math.max(16, CFG.WalkSpeed - 8); applyStats() end, toggle = false },
     }
 
     for _, f in ipairs(features) do
-        local b = makeBtn(f.name, f.get())
+        local isToggle = f.toggle ~= false
+        local b = makeBtn(f.name, isToggle and f.get() or false)
+        if not isToggle then b.Text = "  " .. f.name end
         b.MouseButton1Click:Connect(function()
-            local v = not f.get()
-            pcall(f.set, v)
-            b.Text = "  " .. f.name .. "  " .. (v and "[ON]" or "[OFF]")
-            b.TextColor3 = v and Color3.fromRGB(0, 255, 180) or Color3.fromRGB(180, 180, 180)
+            if isToggle then
+                local v = not f.get()
+                pcall(f.set, v)
+                b.Text = "  " .. f.name .. "  " .. (v and "[ON]" or "[OFF]")
+                b.TextColor3 = v and Color3.fromRGB(0, 255, 180) or Color3.fromRGB(180, 180, 180)
+            else
+                pcall(f.set)
+            end
         end)
     end
 
-    makeActionBtn("Teleport Nearest Fish", teleportNearest)
-    makeActionBtn("Dump Info (console)", dumpInfo)
+    makeAction("Teleport Nearest Fish", teleportToFish)
+    makeAction("Dump Info (console)", dumpInfo)
 
     local status = Instance.new("TextLabel")
-    status.Size = UDim2.new(1, -16, 0, 40)
-    status.Position = UDim2.new(0, 8, 1, -46)
+    status.Size = UDim2.new(1, -16, 0, 30)
+    status.Position = UDim2.new(0, 8, 1, -36)
     status.BackgroundTransparency = 1
     status.Font = Enum.Font.Gotham
     status.TextSize = 11
     status.TextColor3 = Color3.fromRGB(120, 120, 130)
     status.TextXAlignment = Enum.TextXAlignment.Left
-    status.TextYAlignment = Enum.TextYAlignment.Top
-    status.Text = "  Coins: 0  Lv: 0"
+    status.Text = "  Ready"
     status.Parent = frame
 
     spawnF(function()
@@ -488,7 +773,10 @@ local function buildGui()
             pcall(function()
                 local coins = LP:GetAttribute("Coins") or LP:GetAttribute("Money") or 0
                 local lvl = LP:GetAttribute("Level") or 0
-                status.Text = "  Coins: " .. tostring(coins) .. "  Lv: " .. tostring(lvl)
+                local rod = findRod()
+                status.Text = "  Coins: " .. tostring(coins)
+                    .. " Lv: " .. tostring(lvl)
+                    .. " Rod: " .. tostring(rod and rod.Name or "-")
             end)
             waitF(1)
         end
@@ -497,9 +785,7 @@ local function buildGui()
     local dragging, dragStart, startPos = false, nil, nil
     title.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = frame.Position
+            dragging = true; dragStart = input.Position; startPos = frame.Position
         end
     end)
     UIS.InputChanged:Connect(function(input)
@@ -523,12 +809,15 @@ local function safe(name, fn)
     return ok
 end
 
-safe("buildGui", buildGui)
+safe("gui", buildGui)
+safe("dump", dumpInfo)
 safe("stats", startStats)
-if CFG.ESP then safe("esp", startEsp) end
+if CFG.ESP_Fish then safe("esp", startEsp) end
 if CFG.AntiAFK then safe("antiafk", startAntiAfk) end
 if CFG.AutoFish then safe("autofish", startAutoFish) end
 if CFG.AutoSell then safe("autosell", startAutoSell) end
+if CFG.AutoEnchant then safe("enchant", startEnchant) end
+if CFG.AutoAppraise then safe("appraise", startAppraise) end
 
 pcall(function() _G.NellStarboy = { Version = VERSION, Config = CFG } end)
 pcall(function() if getgenv then getgenv().NellStarboy = { Version = VERSION, Config = CFG } end end)
